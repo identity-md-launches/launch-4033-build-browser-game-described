@@ -1,624 +1,632 @@
-// Lamplight: the template's sample game, and the bar a Toki game is held to.
+// Night Ferry. A small wooden ferry, a harbour hung with paper lanterns, and
+// one evening from late afternoon to night. People wave from four jetties and
+// are taken where they are going; a crate of oranges goes to the teahouse; the
+// lighthouse keeper listens for the brass bell; there are fireworks to stop
+// and watch from the middle of the bay. The day ends when the last lantern is
+// lit, by the player or, if they would rather drift, by a neighbour.
 //
-// A small lamplighter robot rolls through a walled garden at night. Light the
-// six braziers, ring the bell at the centre and hold out while it tolls, then
-// drive off the Hollow that guards the north gate and leave. Shades and
-// stalkers hunt the light the whole way.
-//
-// This file is the rules of the run. The garden is in world.ts, the robot in
-// robot.ts, the hunters in wisps.ts, sound in audio.ts, textures in textures.ts.
-//
-// Like every game at launch it has no items: src/game/items.json is an empty
-// list, nothing here asks kit.owns, and there is no resume() and no preview.
-// examples/items shows the same game after an items update.
+// This file is the evening: what happens when, and what the player is told.
+// The place is in harbour.ts, its shape in map.ts, the hour in sky.ts, the bay
+// in water.ts, the boat in ferry.ts, its riders in passengers.ts.
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
 import { createSound } from './audio';
-import { clearOverlay, drawOverlay, type Marker } from './overlay';
-import { Particles } from './particles';
-import { buildRobot, reflections } from './robot';
-import { Wisps, type WispEvents } from './wisps';
-import { glowTexture } from './textures';
-import { buildWorld, HALF, START } from './world';
+import { Builder, makeMaterials, place } from './builder';
+import { Fireworks, Gulls, Sparks } from './effects';
+import { CRATE_PLACE, Ferry, TOP_SPEED } from './ferry';
+import { buildHarbour, GROUP } from './harbour';
+import {
+  BARGE, BOATYARD, BUOYS, DECK, JETTIES, LIGHTHOUSE, MARKET, MIDDLE, STEPS, TEAHOUSE,
+  clamp, heightAt, mix, onJetty, shoreRadius, smooth, turnTo,
+} from './map';
+import { clearOverlay, drawOverlay, type Pin, type PinKind } from './overlay';
+import { Passengers, type Rider } from './passengers';
+import { createPicture } from './picture';
+import { buildSky } from './sky';
+import { buildWater } from './water';
 
-type Stage = 'kindle' | 'bell' | 'toll' | 'hollow' | 'leave' | 'endless';
+// The evening, in seconds of play.
+const ORANGES_AT = 24;
+const KEEPER_AT = 100;
+const LAST_BOARDING = 200;
+const SHOW_AT = 212;
+const SHOW_ENDS = 248;
+const LAST_AT = 252;
+const DAY_ENDS = 318;
+const EPILOGUE = 6;
 
-const RADIUS = 0.45;
-const SPEED = 5;
-const DASH_SPEED = 17;
-const DASH_TIME = 0.2;
-const DASH_RECHARGE = 3.2;
-const PULSE_COST = 0.5;
-const PULSE_RATE = 0.15;
-const LIGHT_SECONDS = 2;
-const BELL_SECONDS = 2;
-const TOLLS = 6;
-const TOLL_GAP = 7;
-const BURN_SECONDS = 55;
+const LANTERNS = BUOYS.length + JETTIES.length + 3; // the stalls, the lighthouse and the last one
+const REACH = 9.5;
 
-const WHITE = new THREE.Color(0xffffff);
+type Crate = 'none' | 'waiting' | 'loading' | 'aboard' | 'landing' | 'done';
 
 function setup(kit: Kit): Game {
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 700);
-  kit.renderer.toneMappingExposure = 1.05;
-  // One environment for the whole scene: stone, iron and bronze reflect the same night sky the robot does.
-  // Kept low, so the moon and the fires still do the lighting.
-  scene.environment = reflections(kit);
-  scene.environmentIntensity = 0.3;
-
-  const world = buildWorld(kit, scene);
-  const particles = new Particles(kit.quality === 'low' ? 700 : 1800);
-  scene.add(particles.points);
-  const wisps = new Wisps(scene, particles, world.hollowLight, 44);
+  const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.3, 1100);
+  kit.renderer.toneMappingExposure = 1.12;
+  const sky = buildSky(kit, scene);
+  const materials = makeMaterials(kit);
+  const harbour = buildHarbour(kit, scene, materials);
+  const water = buildWater(kit, scene, sky);
+  const ferry = new Ferry(materials);
+  scene.add(ferry.group);
+  const lamp = new THREE.PointLight(0xffb878, 0, 18, 1.4);
+  scene.add(lamp);
+  const sparks = new Sparks(kit.quality === 'low' ? 1100 : 4200);
+  scene.add(sparks.points);
+  const gulls = new Gulls(scene, materials.cloth);
   const sound = createSound(kit);
-  const total = world.braziers.length;
+  const fireworks = new Fireworks(sparks, kit.quality === 'low' ? 80 : 210, (size) => sound.burst(size), () => sound.play('rise'));
+  const draw = createPicture(kit, scene, camera, water);
 
-  const robot = buildRobot(kit);
-  scene.add(robot.group);
-  world.lanternLight.color.copy(robot.flameColor).lerp(WHITE, 0.4);
+  // The crate of oranges.
+  const crate = new THREE.Group();
+  const packer = new Builder();
+  for (const y of [0.08, 0.26]) for (const s of [-1, 1]) {
+    packer.box('wood', 0.86, 0.15, 0.04, 0, y, s * 0.29, 0xd2a870);
+    packer.box('wood', 0.04, 0.15, 0.6, s * 0.42, y, 0, 0xc09258);
+  }
+  packer.box('wood', 0.84, 0.04, 0.58, 0, 0.02, 0, 0xb58a5c);
+  for (let i = 0; i < 23; i += 1) packer.add('leaf', new THREE.SphereGeometry(0.105, 9, 7), i % 4 ? 0xff8d1f : 0xffa23a, place(-0.31 + (i % 5) * 0.155 + (i > 14 ? 0.08 : 0), i > 14 ? 0.44 : 0.3, -0.17 + (Math.floor(i / 5) % 3) * 0.17, i));
+  packer.build(materials, crate);
+  scene.add(crate);
 
-  // The pulse: a ring of light that runs out along the ground.
-  const ringMaterial = new THREE.MeshBasicMaterial({ color: 0xffc27a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
-  const ring = new THREE.Mesh(new THREE.RingGeometry(0.93, 1, 96).rotateX(-Math.PI / 2), ringMaterial);
-  ring.position.y = 0.1;
-  ring.visible = false;
-  scene.add(ring);
-  const waveMaterial = new THREE.MeshBasicMaterial({ map: glowTexture(kit), color: 0xffc27a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
-  const wave = new THREE.Mesh(new THREE.CircleGeometry(1, 48).rotateX(-Math.PI / 2), waveMaterial);
-  wave.visible = false;
-  scene.add(wave);
-  let ringAge = 1;
-  let ringReach = 6;
-
-  // ---- the run -------------------------------------------------------------
-  const player = new THREE.Vector3(START.x, 0, START.z);
-  const velocity = new THREE.Vector3();
-  const dashDirection = new THREE.Vector3();
-  const focus = new THREE.Vector3(START.x, 1.5, START.z);
-  const lanternAt = new THREE.Vector3();
-  const scratch = new THREE.Vector3();
-  const viewSize = new THREE.Vector2();
-  let facing = Math.PI;
-  let camYaw = 0;
-  let camPitch = 0.26;
-  let shake = 0;
-
-  let stage: Stage = 'kindle';
-  let endless = false;
-  let pace = 1;
-  let damage = 0.25;
-  let time = 0;
+  // ---- the evening so far ----------------------------------------------------
+  let hour = 112;
   let clock = 0;
+  let playing = false;
+  let over = false;
+  let ending = -1;
   let score = 0;
   let progress = 0;
-  let health = 1;
-  let invulnerable = 0;
-  let hurtFlash = 0;
-  let energy = 1;
-  let flash = 0;
-  const maxDash = 2;
-  let dashCharges = 2;
-  let dashTimer = 0;
-  let dashRefill = 0;
-  const pulseRange = 6;
   let lit = 0;
-  let channel = 0;
-  let channelTarget = -2; // -2 nothing, -1 the bell, 0 and up a brazier
-  let promptFor = -2;
-  let spawnIn = 5;
-  let tollsDone = 0;
-  let tollIn = 0;
-  let hollowWounds = 0;
-  let over = false;
-  let started = false;
-  let lastSpeed = 0;
-  let lanternDim = 1;
-  const burn: number[] = world.braziers.map(() => 0);
+  let litByYou = 0;
+  let carried = 0;
+  let distance = 0;
+  let bellRings = 0;
+  let watched = 0;
+  let crateIs: Crate = 'none';
+  let crateT = 0;
+  let keeperHeard = false;
+  let toldKeeper = false;
+  let toldShow = false;
+  let toldLast = false;
+  let toldNeighbours = false;
+  let toldSea = false;
+  let nextShell = 0;
+  let nextLeap = 6;
+  let moored = -1;
+  let mooredSince = 0;
+  let near = -1;
+  let castOff = 0;
+  let released = false;
+  let bumped = 0;
+  const visited = new Set<number>();
+  const crateFrom = new THREE.Vector3();
+  const crateTo = new THREE.Vector3();
 
-  const useWord = (input: InputState): string => (input.device === 'touch' ? 'Hold Light' : input.device === 'gamepad' ? 'Hold X' : 'Hold E');
-  const bestSlot = (): string => (endless ? 'bestEndless' : pace > 1 ? 'bestHard' : 'best');
-
-  const events: WispEvents = {
-    hurt(amount, fromX, fromZ) {
-      if (over || invulnerable > 0) return false;
-      health = Math.max(0, health - amount);
-      invulnerable = 1.2;
-      hurtFlash = 1;
-      channel = 0;
-      const d = Math.hypot(player.x - fromX, player.z - fromZ) || 1;
-      velocity.x += ((player.x - fromX) / d) * 7;
-      velocity.z += ((player.z - fromZ) / d) * 7;
-      if (!kit.reducedMotion) shake = Math.max(shake, 0.35);
-      particles.burst(player.x, 1, player.z, 14, 4, 0.5, 0.35, 2, 0.5, 0.3);
-      return true;
-    },
-    sound(name) { sound.play(name); },
-    shake(amount) { if (!kit.reducedMotion) shake = Math.max(shake, amount); },
-    summon(x, z) {
-      for (let i = 0; i < 2; i += 1) wisps.spawn('shade', x + (Math.random() - 0.5) * 6, z + (Math.random() - 0.5) * 6);
-    },
-    hollowFell() {
-      stage = 'leave';
-      score += Math.round(600 * pace);
-      world.setGate(true);
-      sound.play('gate');
-      sound.play('ignite');
-      kit.hud.say('The Hollow is gone and the gate is opening. Leave the garden.', 6);
-    },
+  // What is said, one thing at a time.
+  const lines: Array<{ text: string; seconds: number }> = [];
+  let sayFor = 0;
+  const tell = (text: string, seconds = 4.2): void => {
+    if (ending >= 0) return; // the last line of the evening is the last
+    if (lines.length >= 3) lines.shift();
+    lines.push({ text, seconds });
+  };
+  const speak = (dt: number): void => {
+    sayFor -= dt;
+    if (sayFor > (lines.length > 0 ? 1.4 : 0)) return;
+    const next = lines.shift();
+    if (!next) return;
+    sayFor = next.seconds;
+    kit.hud.say(next.text, next.seconds);
   };
 
-  const pulseAt = (x: number, z: number, reach: number) => {
-    ring.position.set(x, 0.1, z);
-    ring.visible = true;
-    wave.position.set(x, 0.14, z);
-    wave.visible = true;
-    ringAge = 0;
-    ringReach = reach;
-    particles.burst(x, 1.1, z, 40, reach * 1.6, 0.6, 0.4, robot.flameColor.r * 2, robot.flameColor.g * 2, robot.flameColor.b * 2, 0.5);
-    const hit = wisps.pulse(x, z, reach, events);
-    score += Math.round((hit.shades * 25 + hit.stalkers * 60 + (hit.hollow ? 100 : 0)) * pace);
-    energy = Math.min(1, energy + (hit.shades + hit.stalkers) * 0.06);
-    if (hit.hollow) hollowWounds += 1;
+  const lightUp = (group: number, x: number, y: number, z: number, you: boolean): boolean => {
+    if (harbour.lanterns.isLit(group)) return false;
+    harbour.lanterns.light(group, clock);
+    lit += 1;
+    sparks.kindle(x, y, z, 20);
+    if (you) { litByYou += 1; score += 20; sound.play('kindle'); }
+    return true;
+  };
+  const lightJetty = (j: number, you: boolean): boolean => {
+    const p = onJetty(JETTIES[j], 0, 0);
+    return lightUp(j, p.x, DECK + 2.4, p.z, you);
+  };
+  const lightStalls = (you: boolean): boolean => {
+    const j = JETTIES[MARKET];
+    return lightUp(GROUP.stalls, j.x - j.ox * 17, 3.4, j.z - j.oz * 17, you);
+  };
+  const lightLamp = (you: boolean): boolean => {
+    harbour.beacon.blinking = false;
+    harbour.beacon.lit = true;
+    return lightUp(GROUP.beacon, harbour.lampAt.x, harbour.lampAt.y, harbour.lampAt.z, you);
   };
 
-  const light = (index: number) => {
-    const b = world.braziers[index];
-    b.lit = true;
-    burn[index] = BURN_SECONDS;
-    lit = world.braziers.filter((x) => x.lit).length;
-    health = Math.min(1, health + damage);
-    energy = 1;
-    dashCharges = maxDash;
-    score += Math.round(150 * pace);
-    sound.play('ignite');
-    particles.burst(b.x, 2.2, b.z, 80, 7, 1.6, 0.2, 2.4, 1.1, 0.3, 2.5);
-    wisps.clearNear(b.x, b.z, 9);
-    if (!kit.reducedMotion) flash = Math.max(flash, 0.6);
-    if (endless) { kit.hud.say('Burning again. It will not last.', 3); return; }
-    const left = total - lit;
-    if (left === 0) {
-      stage = 'bell';
-      kit.hud.say('All six burn. Now ring the bell at the centre of the garden.', 6);
-    } else if (lit === 2) {
-      kit.hud.say(`Brazier lit. ${left} to go. Something faster is circling now.`, 5);
-    } else {
-      kit.hud.say(`Brazier lit. ${left} to go.`, 3.5);
+  const passengers = new Passengers(scene, materials, (r: Rider) => {
+    sound.play('board');
+    tell(`${r.trait.name}, for ${JETTIES[r.to].called}: "${r.trait.hello}"`, 5);
+    lightJetty(r.from, true);
+  }, (r: Rider) => {
+    carried += 1;
+    score += 50;
+    sound.play('land');
+    tell(`${r.trait.name}: "${r.trait.thanks}"`, 4);
+    lightJetty(r.to, true);
+  });
+
+  // ---- the camera ------------------------------------------------------------
+  const focus = new THREE.Vector3();
+  let camYaw = 0;
+  let camPitch = 0.24;
+  let camFar = 11.5;
+  let gaze = 0;
+  let sinceLook = 9;
+  let wide = 11.5;
+  let menuRoom = 4.5;
+
+  /** lift raises what the camera looks at, to see the sky; aside turns it to leave room for a menu on the left. */
+  const placeCamera = (dt: number, snap: boolean, far: number, lift: number, aside = 0): void => {
+    const ease = snap ? 1 : 1 - Math.exp(-dt * 6);
+    focus.x += (ferry.x + Math.sin(ferry.heading) * 0.9 - focus.x) * ease;
+    focus.z += (ferry.z + Math.cos(ferry.heading) * 0.9 - focus.z) * ease;
+    focus.y = 1.75;
+    // Come in closer rather than stand among the houses.
+    let room = far;
+    for (let i = 0; i < 9; i += 1) {
+      const x = focus.x - Math.sin(camYaw) * Math.cos(camPitch) * room;
+      const z = focus.z - Math.cos(camYaw) * Math.cos(camPitch) * room;
+      if (Math.hypot(x, z) - shoreRadius(Math.atan2(z, x)) < 3.2) break;
+      room *= 0.87;
     }
+    camFar += (room - camFar) * (snap ? 1 : 1 - Math.exp(-dt * 3.5));
+    const flat = Math.cos(camPitch) * camFar;
+    const x = focus.x - Math.sin(camYaw) * flat;
+    const z = focus.z - Math.cos(camYaw) * flat;
+    const y = Math.max(0.95, heightAt(x, z) + 1.5, focus.y + Math.sin(camPitch) * camFar);
+    gaze += (Math.max(lift, Math.max(0, 0.1 - camPitch) * 24) - gaze) * (snap ? 1 : 1 - Math.exp(-dt * 1.8));
+    camera.position.set(x, y, z);
+    camera.lookAt(focus.x + Math.cos(camYaw) * aside, focus.y + 0.5 + gaze, focus.z - Math.sin(camYaw) * aside);
+    camera.updateMatrixWorld();
   };
 
-  const spawn = () => {
-    let interval = 9;
-    let most = 3;
-    let stalkers = 0;
-    if (stage === 'kindle') {
-      interval = 9 - (lit / total) * 5.5;
-      most = 2 + lit;
-      stalkers = lit >= 2 ? 0.2 + lit * 0.08 : 0;
-    } else if (stage === 'bell') { interval = 4; most = 8; stalkers = 0.4; }
-    else if (stage === 'toll') { interval = 1.7; most = 12; stalkers = 0.3; }
-    else if (stage === 'hollow') { interval = 6; most = 5; stalkers = 0.35; }
-    else if (stage === 'endless') { interval = Math.max(1.6, 8 - time / 40); most = Math.min(14, 3 + time / 25); stalkers = Math.min(0.5, time / 200); }
-    else return;
-    spawnIn = interval / pace;
-    if (wisps.alive >= most) return;
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const a = Math.random() * Math.PI * 2;
-      const r = 22 + Math.random() * 6;
-      const x = Math.max(-HALF + 2, Math.min(HALF - 2, player.x + Math.cos(a) * r));
-      const z = Math.max(-HALF + 2, Math.min(HALF - 2, player.z + Math.sin(a) * r));
-      if (Math.hypot(x - player.x, z - player.z) < 14) continue;
-      wisps.spawn(Math.random() < stalkers ? 'stalker' : 'shade', x, z);
+  // ---- everything that moves whether or not a day is being played ------------
+  const flash = new THREE.Color();
+  const buffer = new THREE.Vector2();
+  const animate = (dt: number): void => {
+    clock += dt;
+    fireworks.update(dt);
+    flash.copy(fireworks.colour).multiplyScalar(kit.reducedMotion ? 0 : fireworks.light * 0.5);
+    sky.set(hour, ferry.x, ferry.z, clock, flash);
+    const night = sky.light.night;
+    harbour.update(dt, clock, hour, night);
+    const dusk = smooth(84, 128, hour);
+    ferry.animate(dt, clock, dusk, kit.reducedMotion);
+    lamp.position.copy(ferry.lampAt);
+    lamp.intensity = dusk * mix(4.5, 9, night) * (0.96 + 0.04 * Math.sin(clock * 7));
+    water.update(clock, ferry.x, ferry.z, ferry.heading, clamp(Math.abs(ferry.speed) / TOP_SPEED, 0, 1));
+    gulls.update(dt, clock, night);
+
+    crate.visible = crateIs !== 'none';
+    if (crateIs === 'waiting') { crate.position.copy(harbour.crateAt); crate.rotation.set(0, JETTIES[MARKET].turn + 0.2, 0); }
+    else if (crateIs === 'aboard') { ferry.toWorld(crate.position.copy(CRATE_PLACE)); crate.rotation.set(0, ferry.heading, 0); }
+    else if (crateIs === 'loading' || crateIs === 'landing') {
+      crateT = Math.min(1, crateT + dt / 1.2);
+      const board = ferry.toWorld(crateTo.copy(CRATE_PLACE));
+      if (crateIs === 'loading') crate.position.lerpVectors(harbour.crateAt, board, crateT);
+      else crate.position.lerpVectors(board, crateFrom, crateT);
+      crate.position.y += Math.sin(Math.PI * crateT) * 1.1;
+    }
+
+    // Fireflies along the shore, and a mote off the ferry's lantern now and then.
+    if (night > 0.35 && Math.random() < dt * 9) {
+      const a = Math.random() * 6.28;
+      if (Math.abs(turnTo(a, Math.PI)) > 0.5) {
+        const r = shoreRadius(a) + 1 + Math.random() * 9;
+        const x = Math.cos(a) * r;
+        const z = Math.sin(a) * r;
+        sparks.emit({ x, y: heightAt(x, z) + 0.5 + Math.random() * 2, z, vx: Math.random() - 0.5, vy: 0.12, vz: Math.random() - 0.5, life: 3.5, size: 0.2, r: 1.1, g: 1.5, b: 0.4 });
+      }
+    }
+    if (Math.random() < dt * 1.4 * dusk) sparks.emit({ x: ferry.lampAt.x, y: ferry.lampAt.y, z: ferry.lampAt.z, vx: (Math.random() - 0.5) * 0.3, vy: 0.4, vz: (Math.random() - 0.5) * 0.3, life: 1.6, size: 0.07, r: 1.8, g: 0.8, b: 0.25, lift: 0.1 });
+    // Foam thrown up at the bow when the ferry is making way.
+    if (ferry.speed > 3 && Math.random() < dt * ferry.speed * 3.2) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const fx = Math.sin(ferry.heading);
+      const fz = Math.cos(ferry.heading);
+      const k = mix(0.55, 0.12, night);
+      sparks.emit({ x: ferry.x + fx * 2.8 + fz * side * 0.7, y: 0.1, z: ferry.z + fz * 2.8 - fx * side * 0.7, vx: fz * side * 1.2 + fx * 1.4, vy: 0.9 + Math.random() * 0.5, vz: -fx * side * 1.2 + fz * 1.4, life: 0.6, size: 0.2, r: k, g: k, b: k * 1.05, lift: -3.4 });
+    }
+    // A fish jumps.
+    nextLeap -= dt;
+    if (nextLeap <= 0) {
+      nextLeap = 5 + Math.random() * 9;
+      const a = Math.random() * 6.28;
+      const x = ferry.x + Math.cos(a) * 13;
+      const z = ferry.z + Math.sin(a) * 13;
+      const k = mix(0.8, 0.22, night);
+      if (heightAt(x, z) < -2) for (let i = 0; i < 12; i += 1) {
+        sparks.emit({ x, y: 0.1, z, vx: (Math.random() - 0.5) * 1.6, vy: 1.4 + Math.random() * 1.7, vz: (Math.random() - 0.5) * 1.6, life: 0.8, size: 0.13, r: k, g: k, b: k, lift: -5 });
+      }
+    }
+    kit.renderer.getDrawingBufferSize(buffer);
+    sparks.update(dt, buffer.y, camera.fov);
+  };
+
+  // ---- what can be done ------------------------------------------------------
+  const toKeeper = (): number => Math.hypot(ferry.x - LIGHTHOUSE.x, ferry.z - LIGHTHOUSE.z);
+  const inMiddle = (spare = 0): boolean => Math.hypot(ferry.x - MIDDLE.x, ferry.z - MIDDLE.z) < MIDDLE.radius + spare;
+
+  const ringBell = (): void => {
+    bellRings += 1;
+    ferry.ring();
+    sound.play('bell');
+    gulls.scatter();
+    if (!harbour.beacon.blinking) return;
+    if (toKeeper() > LIGHTHOUSE.hears) {
+      tell('The keeper is listening, but you are too far off. Go closer to the lighthouse.', 4);
       return;
     }
+    keeperHeard = true;
+    score += 80;
+    lightLamp(true);
+    sound.play('answer');
+    tell('The keeper answers your bell, and the great lamp comes on.', 5);
   };
 
-  const placeCamera = (dt: number, snap: boolean) => {
-    scratch.set(player.x, 1.5, player.z);
-    if (snap) focus.copy(scratch); else focus.lerp(scratch, 1 - Math.exp(-dt * 10));
-    const distance = 7.2;
-    const flat = Math.cos(camPitch) * distance;
-    camera.position.set(focus.x + Math.sin(camYaw) * flat, focus.y + Math.sin(camPitch) * distance, focus.z + Math.cos(camYaw) * flat);
-    const edge = HALF - 0.9;
-    camera.position.x = Math.max(-edge, Math.min(edge, camera.position.x));
-    camera.position.z = Math.min(edge, camera.position.z);
-    if (Math.abs(camera.position.x) > 3.2 || world.gateOpen < 0.5) camera.position.z = Math.max(-edge, camera.position.z);
-    if (shake > 0.001) {
-      camera.position.x += (Math.random() - 0.5) * shake;
-      camera.position.y += (Math.random() - 0.5) * shake;
-      shake *= Math.max(0, 1 - dt * 7);
+  /** Whether there is a reason to bring the ferry in at a jetty without being asked. */
+  const hasBusiness = (j: number): boolean =>
+    passengers.hasBusiness(j) || (j === MARKET && crateIs === 'waiting') || (j === TEAHOUSE && crateIs === 'aboard') || (j === STEPS && hour >= LAST_AT);
+
+  const lightLast = (you: boolean): void => {
+    if (you) score += 30;
+    lightUp(GROUP.last, harbour.lastAt.x, harbour.lastAt.y - 1.2, harbour.lastAt.z, you);
+    sound.play('last');
+    sparks.kindle(harbour.lastAt.x, harbour.lastAt.y - 1, harbour.lastAt.z, 60);
+    lines.length = 0;
+    sayFor = 0;
+    tell(you ? 'You hold up the taper, and the last lantern takes the flame.' : 'On the Ferry Steps a neighbour lights the last lantern, and waves to you.', EPILOGUE);
+    ending = 0;
+  };
+
+  const atJetty = (j: number, reach: boolean): void => {
+    visited.add(j);
+    if (j === MARKET && crateIs === 'waiting') {
+      crateIs = 'loading';
+      crateT = 0;
+      sound.play('crate');
+      tell('Oranges for the Teahouse. The stallholders light the market behind you.', 4.5);
+      lightStalls(true);
     }
-    camera.lookAt(focus.x, focus.y + 1.0, focus.z);
+    if (j === TEAHOUSE && crateIs === 'aboard') {
+      crateIs = 'landing';
+      crateT = 0;
+      const p = onJetty(JETTIES[TEAHOUSE], -2.4, -0.3);
+      crateFrom.set(p.x, DECK + 0.02, p.z);
+      score += 100;
+      sound.play('crate');
+      sound.play('land');
+      tell('The Teahouse has its oranges. You can smell the cake from here.', 4.5);
+      lightJetty(TEAHOUSE, true);
+    }
+    // Coming home for it is enough; whoever was already lying here reaches up for it.
+    if (j === STEPS && hour >= LAST_AT && ending < 0 && (mooredSince >= LAST_AT || reach)) lightLast(true);
   };
 
-  const ambient = (dt: number) => {
-    world.braziers.forEach((b) => {
-      if (Math.hypot(b.x - camera.position.x, b.z - camera.position.z) > 60) return;
-      const rate = b.glow > 0.3 ? 16 : 0.7;
-      if (Math.random() < dt * rate) {
-        particles.emit({
-          x: b.x + (Math.random() - 0.5) * 0.8, y: 1.9, z: b.z + (Math.random() - 0.5) * 0.8,
-          vx: (Math.random() - 0.5) * 0.8, vy: 1 + Math.random() * 1.6, vz: (Math.random() - 0.5) * 0.8,
-          life: 1.4 + Math.random() * 1.6, size: 0.09 + Math.random() * 0.05, r: 2.4, g: 0.9 + Math.random() * 0.5, b: 0.2, lift: 0.8, drag: 0.3,
-        });
-      }
+  /** Neighbours light whatever the player has not reached, one place at a time, as the night comes on. */
+  const neighbours = (): void => {
+    const before = lit;
+    if (hour > 184) lightStalls(false);
+    JETTIES.forEach((_j, i) => { if (hour > 188 + i * 7) lightJetty(i, false); });
+    if (hour > 210 && !harbour.beacon.lit) lightLamp(false);
+    harbour.buoyAt.forEach((p, i) => { if (hour > 214 + i * 4) lightUp(GROUP.buoys + i, p.x, p.y, p.z, false); });
+    if (lit > before && !toldNeighbours) { toldNeighbours = true; tell('Along the shore, neighbours are lighting the lanterns you have not reached.', 5); }
+  };
+
+  const finish = (): void => {
+    over = true;
+    playing = false;
+    progress = 1;
+    clearOverlay(kit.hud.canvas);
+    const minutes = `${Math.floor(hour / 60)}:${String(Math.floor(hour % 60)).padStart(2, '0')}`;
+    kit.end({
+      won: true,
+      title: 'The last lantern is lit',
+      reason: carried === 0
+        ? 'You let the evening go by from the water, and the harbour lit itself around you.'
+        : carried === 1
+          ? 'The harbour is bright from the quay to the lighthouse, and one person is where they meant to be.'
+          : `The harbour is bright from the quay to the lighthouse, and ${carried} people are where they meant to be.`,
+      results: [
+        { label: 'Passengers carried', value: String(carried) },
+        { label: 'Lanterns you lit', value: `${litByYou} of ${LANTERNS}` },
+        { label: 'Oranges', value: crateIs === 'done' || crateIs === 'landing' ? 'At the Teahouse' : 'Keeping for tomorrow' },
+        { label: 'Lighthouse keeper', value: keeperHeard ? 'Answered your bell' : 'Lit the lamp alone' },
+        { label: 'Fireworks', value: watched >= 3 ? `Watched for ${Math.round(watched)} s` : 'Seen in passing' },
+        { label: 'Time on the water', value: minutes },
+      ],
     });
-    if (Math.random() < dt * 9) {
-      const a = Math.random() * Math.PI * 2;
-      const r = 2 + Math.random() * 12;
-      particles.emit({ x: player.x + Math.cos(a) * r, y: 0.3 + Math.random() * 3, z: player.z + Math.sin(a) * r, vx: 0.3, vy: 0.05, vz: 0.1, life: 4, size: 0.09, r: 0.3, g: 0.36, b: 0.5 });
+  };
+
+  // ---- what the player is told and shown -------------------------------------
+  const pins: Pin[] = [];
+  /** Puts up the pins and returns the objective. The first thing found is the main one. */
+  const guide = (): string => {
+    pins.length = 0;
+    if (ending >= 0) return 'The last lantern is lit';
+    let goal = '';
+    const add = (x: number, y: number, z: number, kind: PinKind, label: string, text: string): void => {
+      const main = goal === '';
+      if (!pins.some((p) => p.x === x && p.z === z)) pins.push({ x, y, z, label, kind, main });
+      if (main) goal = text;
+    };
+    const atThe = (j: number, kind: PinKind, label: string, text: string): void => add(JETTIES[j].x, DECK + 4.6, JETTIES[j].z, kind, label, text);
+    if (hour >= LAST_AT) atThe(STEPS, 'lantern', 'Last lantern', 'Light the last lantern at the Ferry Steps');
+    else if (hour >= SHOW_AT) {
+      if (inMiddle()) goal = 'Drift and watch the fireworks';
+      else add(MIDDLE.x, 2.4, MIDDLE.z, 'watch', 'Middle of the bay', 'Watch the fireworks from the middle of the bay');
     }
-    if (Math.random() < dt * 5) {
-      particles.emit({
-        x: lanternAt.x + (Math.random() - 0.5) * 0.2, y: lanternAt.y, z: lanternAt.z + (Math.random() - 0.5) * 0.2,
-        vx: 0, vy: 0.5, vz: 0, life: 1.2, size: 0.1, r: robot.flameColor.r * 1.6, g: robot.flameColor.g * 1.6, b: robot.flameColor.b * 1.6, lift: 0.4,
-      });
+    if (harbour.beacon.blinking && toKeeper() < LIGHTHOUSE.hears) add(LIGHTHOUSE.x, harbour.lampAt.y + 3, LIGHTHOUSE.z, 'bell', 'Keeper', 'Ring the bell for the lighthouse keeper');
+    for (const r of passengers.aboard) atThe(r.to, 'land', JETTIES[r.to].name, `Take ${r.trait.name} to ${JETTIES[r.to].called}`);
+    if (crateIs === 'aboard' || crateIs === 'loading') atThe(TEAHOUSE, 'crate', 'Teahouse', 'Take the oranges to the Teahouse');
+    if (harbour.beacon.blinking) add(LIGHTHOUSE.x, harbour.lampAt.y + 3, LIGHTHOUSE.z, 'bell', 'Lighthouse', 'Ring the bell near the lighthouse');
+    for (const r of passengers.waiting) atThe(r.from, 'wave', JETTIES[r.from].name, `Someone is waving at ${JETTIES[r.from].called}`);
+    if (crateIs === 'waiting') atThe(MARKET, 'crate', 'Oranges', 'Collect the oranges at Market Quay');
+    // The nearest unlit buoy, once it is close enough to be worth a detour.
+    let best = 34;
+    let which = -1;
+    BUOYS.forEach((b, i) => { const d = Math.hypot(b.x - ferry.x, b.z - ferry.z); if (!harbour.lanterns.isLit(GROUP.buoys + i) && d < best) { best = d; which = i; } });
+    if (which >= 0) pins.push({ x: BUOYS[which].x, y: 3.4, z: BUOYS[which].z, label: 'Pass close to light', kind: 'lantern', main: false });
+    return goal || 'Drift, or pass close to a buoy to light it';
+  };
+
+  const showHud = (input: InputState): void => {
+    const hud = kit.hud;
+    hud.objective(guide());
+    hud.meter('day', 'Evening', progress);
+    hud.counter('lit', 'Lanterns', `${lit} / ${LANTERNS}`);
+    hud.counter('carried', 'Carried', String(carried));
+    let prompt = '';
+    let key = '';
+    const touch = input.device === 'touch';
+    if (ending < 0) {
+      if (near >= 0 && moored < 0 && !ferry.berth) {
+        prompt = touch ? `Tap Moor for ${JETTIES[near].called}` : `Moor at ${JETTIES[near].called}`;
+        key = touch ? '' : input.device === 'gamepad' ? 'X' : 'E';
+      } else if (harbour.beacon.blinking && toKeeper() < LIGHTHOUSE.hears) {
+        prompt = touch ? 'Tap Bell for the keeper' : 'Ring the bell for the keeper';
+        key = touch ? '' : input.device === 'gamepad' ? 'A' : 'Space';
+      } else if (moored === STEPS && hour >= LAST_AT) {
+        prompt = touch ? 'Tap Moor to light the last lantern' : 'Light the last lantern';
+        key = touch ? '' : input.device === 'gamepad' ? 'X' : 'E';
+      } else if (moored >= 0 && !hasBusiness(moored) && !passengers.crossing) {
+        prompt = 'Steer to cast off';
+      }
+    }
+    drawOverlay(hud.canvas, hud.layout(), camera, pins, prompt, key);
+  };
+
+  // ---- one step of the evening -----------------------------------------------
+  const sail = (dt: number, input: InputState): void => {
+    const push = Math.hypot(input.move.x, input.move.y);
+    if (ferry.berth) {
+      // The rope is let go by a fresh push, not by the one that brought the ferry in.
+      if (push < 0.15) released = true;
+      if (released && push > 0.3) {
+        castOff = 4;
+        moored = -1;
+        ferry.berth = null;
+        ferry.settled = false;
+        sound.play('cast');
+      }
+    }
+    const beforeX = ferry.x;
+    const beforeZ = ferry.z;
+    const nudge = ferry.steer(dt, input.move.y, input.move.x);
+    distance += Math.hypot(ferry.x - beforeX, ferry.z - beforeZ);
+    bumped -= dt;
+    if (nudge > 0.03 && bumped <= 0) { bumped = 1.4; sound.play('bump'); }
+
+    // A slow tide keeps an idle ferry off the shore and in the bay.
+    const out = Math.hypot(ferry.x, ferry.z);
+    if (!ferry.berth) {
+      const pull = (push < 0.1 && out > 8 ? 0.16 : 0) + Math.max(0, out - 92) * 0.55;
+      ferry.x -= (ferry.x / Math.max(1, out)) * pull * dt;
+      ferry.z -= (ferry.z / Math.max(1, out)) * pull * dt;
+      if (out > 92 && !toldSea) { toldSea = true; tell('Open sea ahead. The current turns you gently back towards the lanterns.', 4.5); }
+    }
+
+    // Jetties.
+    castOff = Math.max(0, castOff - dt);
+    near = -1;
+    let nearest = REACH;
+    JETTIES.forEach((j, i) => { const d = Math.hypot(ferry.x - j.bx, ferry.z - j.bz); if (d < nearest) { nearest = d; near = i; } });
+    if (near >= 0 && !ferry.berth) {
+      const j = JETTIES[near];
+      const drawnIn = nearest < 5.6 && Math.abs(ferry.speed) < 3.4 && castOff <= 0 && hasBusiness(near);
+      if (input.pressed('use') || drawnIn) {
+        ferry.bringIn(j.bx, j.bz, j.turn + Math.PI / 2);
+        released = push < 0.15;
+      }
+    }
+    if (ferry.berth && ferry.settled && near >= 0) {
+      if (moored < 0) { moored = near; mooredSince = hour; sound.play('bump'); }
+      atJetty(moored, input.pressed('use'));
     }
   };
 
-  /** Everything that moves whether or not a run is being played. */
-  const animate = (dt: number, speed: number, channeling: boolean) => {
-    clock += dt;
-    robot.group.position.set(player.x, 0, player.z);
-    robot.group.rotation.y = facing;
-    robot.update(dt, { time: clock, speed, surge: ((speed - lastSpeed) / Math.max(dt, 0.001)) * 0.05, dashing: dashTimer > 0, channeling, hurt: hurtFlash });
-    lastSpeed = speed;
-    robot.group.updateMatrixWorld(true);
-    robot.lantern.getWorldPosition(lanternAt);
-    // The light sits a little ahead of the lantern, clear of the crook, so nothing next to it burns out white.
-    world.lanternLight.position.set(lanternAt.x + Math.sin(facing) * 0.4, lanternAt.y + 0.12, lanternAt.z + Math.cos(facing) * 0.4);
-    flash = Math.max(0, flash - dt * 2.4);
-    const flicker = 0.92 + Math.sin(clock * 13) * 0.04 + Math.sin(clock * 29) * 0.04;
-    // The lantern gutters when the robot has fallen.
-    const fallen = over && health <= 0;
-    lanternDim += ((fallen ? 0.12 : 1) - lanternDim) * Math.min(1, dt * 3);
-    world.lanternLight.intensity = (58 + flash * 220) * flicker * lanternDim;
-    robot.group.visible = !(invulnerable > 0 && !over && !kit.reducedMotion && Math.floor(clock * 14) % 2 === 0 && dashTimer <= 0);
-    if (ringAge < 1) {
-      ringAge = Math.min(1, ringAge + dt * 2.6);
-      const eased = 1 - Math.pow(1 - ringAge, 3);
-      ring.scale.setScalar(0.4 + eased * (ringReach - 0.4));
-      ringMaterial.opacity = (1 - ringAge) * 0.9;
-      wave.scale.setScalar(0.6 + eased * ringReach * 1.25);
-      waveMaterial.opacity = (1 - ringAge) * (kit.reducedMotion ? 0.15 : 0.3);
-      if (ringAge >= 1) { ring.visible = false; wave.visible = false; }
+  const steerView = (dt: number, input: InputState): void => {
+    // A browser may report one great leap of the mouse as it captures it: let that pass.
+    const lookX = hour < 0.4 ? 0 : clamp(input.look.x, -0.5, 0.5);
+    const lookY = hour < 0.4 ? 0 : clamp(input.look.y, -0.3, 0.3);
+    sinceLook = Math.abs(lookX) + Math.abs(lookY) > 0.0004 ? 0 : sinceLook + dt;
+    camYaw -= lookX;
+    camPitch = clamp(camPitch - lookY, -0.24, 1.05);
+    const underWay = Math.abs(ferry.speed) > 1.2 && !ferry.berth;
+    let lift = 0;
+    if (ending >= 0 && sinceLook > 0.8) {
+      // Turn home for the last lantern.
+      const home = JETTIES[STEPS];
+      const settle = 1 - Math.exp(-dt * 1.1);
+      camYaw += turnTo(Math.atan2(home.x - ferry.x, home.z - ferry.z), camYaw) * settle;
+      camPitch += (0.16 - camPitch) * settle;
+    } else if (sinceLook > 2.2 && underWay) {
+      const settle = 1 - Math.exp(-dt * (kit.reducedMotion ? 0.7 : 1.15));
+      camYaw += turnTo(ferry.heading, camYaw) * settle;
+      camPitch += (0.24 - camPitch) * settle * 0.7;
+    } else if (sinceLook > 2.2 && hour >= SHOW_AT && hour < SHOW_ENDS + 3 && inMiddle(6)) {
+      // Drifting in the middle of the bay, the view turns to the fireworks by itself.
+      const settle = 1 - Math.exp(-dt * 0.8);
+      camYaw += turnTo(Math.atan2(BARGE.x - ferry.x, BARGE.z - ferry.z), camYaw) * settle;
+      camPitch += (0.1 - camPitch) * settle;
+      lift = 2.3;
     }
-    ambient(dt);
-    world.update(dt, clock, focus, camera);
-    kit.renderer.getDrawingBufferSize(viewSize);
-    particles.update(dt, viewSize.y, camera.fov);
-  };
-
-  const nearestFire = (): number => {
-    let best = 0;
-    for (const b of world.braziers) if (b.glow > 0.2) best = Math.max(best, b.glow * Math.max(0, 1 - Math.hypot(b.x - player.x, b.z - player.z) / 26));
-    return best;
-  };
-
-  // ---- drawing, with a soft glow on everything bright ----------------------
-  let composer: EffectComposer | null = null;
-  const sized = new THREE.Vector2();
-  let composedAt = '';
-  const render = (renderer: THREE.WebGLRenderer) => {
-    if (kit.quality === 'low') { renderer.render(scene, camera); return; }
-    renderer.getDrawingBufferSize(sized);
-    if (!composer) {
-      const target = new THREE.WebGLRenderTarget(sized.x, sized.y, { type: THREE.HalfFloatType, samples: kit.quality === 'high' ? 4 : 0 });
-      composer = new EffectComposer(renderer, target);
-      composer.addPass(new RenderPass(scene, camera));
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(sized.x / 2, sized.y / 2), 0.5, 0.7, 1.0));
-      composer.addPass(new OutputPass());
-    }
-    const key = `${sized.x}x${sized.y}`;
-    if (key !== composedAt) { composedAt = key; composer.setSize(sized.x, sized.y); }
-    composer.render();
+    placeCamera(dt, false, wide, lift);
   };
 
   const game: Game = {
     scene,
     camera,
-    render,
-    start(options: RunOptions) {
-      ringMaterial.color.copy(robot.flameColor);
-      waveMaterial.color.copy(robot.flameColor);
-      endless = options.mode === 'endless';
-      const hard = options.difficulty === 'hard';
-      pace = hard ? 1.2 : 1;
-      damage = hard ? 0.34 : 0.25;
-      stage = endless ? 'endless' : 'kindle';
-      player.set(START.x, 0, START.z);
-      velocity.set(0, 0, 0);
-      facing = Math.PI;
-      camYaw = 0;
-      camPitch = 0.26;
-      time = 0; score = 0; progress = 0; health = 1; invulnerable = 0; hurtFlash = 0; energy = 1; flash = 0;
-      dashCharges = maxDash; dashTimer = 0; dashRefill = 0;
-      lit = 0; channel = 0; channelTarget = -2; promptFor = -2; spawnIn = 5; tollsDone = 0; tollIn = 0; hollowWounds = 0;
+    render: draw,
+    start(_options: RunOptions) {
+      harbour.reset();
+      sparks.clear();
+      fireworks.clear();
+      visited.clear();
+      lines.length = 0;
+      sayFor = 0;
+      hour = 0; score = 0; progress = 0; lit = 0; litByYou = 0; carried = 0; distance = 0; bellRings = 0; watched = 0;
+      crateIs = 'none'; crateT = 0; keeperHeard = false;
+      toldKeeper = false; toldShow = false; toldLast = false; toldNeighbours = false; toldSea = false;
+      nextShell = 0; nextLeap = 6; near = -1; castOff = 0; released = false; bumped = 0; ending = -1;
       over = false;
-      started = true;
-      burn.fill(0);
-      world.reset();
-      wisps.clearAll();
-      if (!endless) for (const b of world.braziers) wisps.guard(b.x, b.z, hard ? 4 : 3);
-      particles.clear();
-      ring.visible = false;
-      wave.visible = false;
-      sound.channel(0);
-      placeCamera(0, true);
-      const best = Number(kit.store.get(bestSlot())) || 0;
-      kit.hud.say(endless
-        ? 'Braziers burn out in this mode. Keep as many alight as you can.'
-        : `The garden has gone dark. Light the six braziers.${best > 0 ? ` Best so far: ${best}.` : ''}`, 6);
+      playing = true;
+      // Lying at the Ferry Steps, bow to the north, looking out past it to the low sun.
+      const home = JETTIES[STEPS];
+      ferry.putAt(home.bx, home.bz, home.turn - Math.PI / 2);
+      ferry.bringIn(home.bx, home.bz, home.turn + Math.PI / 2);
+      moored = STEPS;
+      mooredSince = 0;
+      ferry.settled = true;
+      camYaw = home.turn - Math.PI / 2 + 0.95;
+      camPitch = 0.2;
+      gaze = 0;
+      sinceLook = 0;
+      passengers.reset();
+      sky.set(hour, ferry.x, ferry.z, clock, flash.setRGB(0, 0, 0));
+      placeCamera(0, true, wide, 0);
+      tell('Late afternoon at the Ferry Steps. There is no hurry tonight.', 4);
     },
     update(dt: number, input: InputState) {
-      time += dt;
-      invulnerable = Math.max(0, invulnerable - dt);
-      hurtFlash = Math.max(0, hurtFlash - dt * 2.5);
-      energy = Math.min(1, energy + (PULSE_RATE * dt) / (pace > 1 ? 1.15 : 1));
+      if (!playing) return;
+      hour += dt;
+      sail(dt, input);
+      if (input.pressed('jump')) ringBell();
+      passengers.update(dt, clock, ferry, ferry.settled ? moored : -1, hour < LAST_BOARDING, near);
 
-      // Look and move.
-      camYaw -= input.look.x;
-      camPitch = Math.max(0.06, Math.min(1.25, camPitch - input.look.y));
-      let wantX = -Math.sin(camYaw) * input.move.y + Math.cos(camYaw) * input.move.x;
-      let wantZ = -Math.cos(camYaw) * input.move.y - Math.sin(camYaw) * input.move.x;
-      const want = Math.hypot(wantX, wantZ);
+      // Oranges.
+      if (crateIs === 'none' && hour > ORANGES_AT) { crateIs = 'waiting'; tell('A crate of oranges is waiting at Market Quay, for the Teahouse.', 4.5); }
+      if (crateIs === 'loading' && crateT >= 1) crateIs = 'aboard';
+      if (crateIs === 'landing' && crateT >= 1) crateIs = 'done';
 
-      // What can be lit from here.
-      let target = -2;
-      if (stage === 'kindle' || stage === 'endless') {
-        let nearest = 3.1;
-        for (let i = 0; i < world.braziers.length; i += 1) {
-          const b = world.braziers[i];
-          const d = Math.hypot(b.x - player.x, b.z - player.z);
-          if (!b.lit && d < nearest) { nearest = d; target = i; }
-        }
-      } else if (stage === 'bell' && Math.hypot(player.x, player.z) < 4.6) {
-        target = -1;
-      }
-      if (target !== channelTarget) { channelTarget = target; channel = 0; }
-      if (target !== -2 && target !== promptFor) {
-        kit.hud.say(target === -1 ? `${useWord(input)} to ring the bell` : `${useWord(input)} to light the brazier`, 2.5);
-      }
-      promptFor = target;
-      const need = target === -1 ? BELL_SECONDS : LIGHT_SECONDS;
-      const channeling = target !== -2 && input.held('use');
-      if (channeling) {
-        channel += dt;
-        wantX *= 0.25;
-        wantZ *= 0.25;
-        if (Math.random() < dt * 30) {
-          const tx = target === -1 ? 0 : world.braziers[target].x;
-          const tz = target === -1 ? 0 : world.braziers[target].z;
-          const t = Math.random();
-          particles.emit({ x: lanternAt.x + (tx - lanternAt.x) * t, y: lanternAt.y + (2 - lanternAt.y) * t, z: lanternAt.z + (tz - lanternAt.z) * t, vx: 0, vy: 0.8, vz: 0, life: 0.5, size: 0.14, r: 2, g: 1.2, b: 0.5 });
-        }
-        if (channel >= need) {
-          channel = 0;
-          if (target === -1) {
-            stage = 'toll';
-            tollsDone = 0;
-            tollIn = 0;
-            score += Math.round(200 * pace);
-            kit.hud.say('The bell is waking. Stay close to it until the sixth toll.', 6);
-          } else {
-            light(target);
-          }
-        }
-      } else {
-        channel = Math.max(0, channel - dt * 2);
-      }
-      sound.channel(channeling ? channel / need + 0.01 : 0);
+      // Lanterns on the buoys take the flame as the ferry slides by.
+      harbour.buoyAt.forEach((p, i) => { if (Math.hypot(p.x - ferry.x, p.z - ferry.z) < 6.2) lightUp(GROUP.buoys + i, p.x, p.y, p.z, true); });
+      if (hour > 118) harbour.lanterns.light(GROUP.town, clock);
 
-      // Dash.
-      if (dashCharges < maxDash) {
-        dashRefill += dt;
-        if (dashRefill >= DASH_RECHARGE) { dashRefill = 0; dashCharges += 1; sound.play('ready'); }
-      } else {
-        dashRefill = 0;
+      if (hour > KEEPER_AT && !toldKeeper) {
+        toldKeeper = true;
+        harbour.beacon.blinking = true;
+        tell('The lighthouse keeper is blinking the lamp. Ring your bell when you are close.', 5);
       }
-      if (input.pressed('dash') && dashCharges > 0 && dashTimer <= 0) {
-        dashCharges -= 1;
-        dashTimer = DASH_TIME;
-        if (want > 0.2) dashDirection.set(wantX / want, 0, wantZ / want); else dashDirection.set(Math.sin(facing), 0, Math.cos(facing));
-        invulnerable = Math.max(invulnerable, 0.38);
-        channel = 0;
-        sound.play('dash');
-      }
-      if (dashTimer > 0) {
-        dashTimer -= dt;
-        velocity.copy(dashDirection).multiplyScalar(DASH_SPEED);
-        for (let i = 0; i < 3; i += 1) {
-          particles.emit({ x: player.x + (Math.random() - 0.5) * 0.5, y: 0.4 + Math.random() * 1.1, z: player.z + (Math.random() - 0.5) * 0.5, vx: 0, vy: 0.2, vz: 0, life: 0.45, size: 0.3, r: robot.flameColor.r, g: robot.flameColor.g, b: robot.flameColor.b });
-        }
-      } else {
-        const ease = Math.min(1, dt * 12);
-        velocity.x += (wantX * SPEED - velocity.x) * ease;
-        velocity.z += (wantZ * SPEED - velocity.z) * ease;
-      }
-      player.x += velocity.x * dt;
-      player.z += velocity.z * dt;
-      world.resolve(player, RADIUS);
-      const speed = Math.hypot(velocity.x, velocity.z);
-      if (speed > 0.4) {
-        let turn = Math.atan2(velocity.x, velocity.z) - facing;
-        while (turn > Math.PI) turn -= Math.PI * 2;
-        while (turn < -Math.PI) turn += Math.PI * 2;
-        facing += turn * Math.min(1, dt * 12);
-      }
+      neighbours();
 
-      // Pulse.
-      if (input.pressed('primary')) {
-        if (energy >= PULSE_COST) {
-          energy -= PULSE_COST;
-          flash = kit.reducedMotion ? 0.25 : 1;
-          sound.play('pulse');
-          pulseAt(player.x, player.z, pulseRange);
-        } else {
-          sound.play('empty');
+      // Fireworks.
+      if (hour > SHOW_AT - 8 && !toldShow) { toldShow = true; tell('Fireworks soon. The best place to see them is the middle of the bay.', 5); }
+      if (hour > SHOW_AT && hour < SHOW_ENDS) {
+        nextShell -= dt;
+        if (nextShell <= 0) {
+          fireworks.launch();
+          nextShell = hour > SHOW_ENDS - 7 ? 0.55 : 1.3 + Math.random() * 1.1;
         }
       }
-
-      // The stages of the run.
-      if (stage === 'toll') {
-        tollIn -= dt;
-        if (tollIn <= 0) {
-          tollsDone += 1;
-          tollIn = TOLL_GAP;
-          world.toll();
-          sound.play('bell');
-          pulseAt(0, 0, 11);
-          events.shake(0.15);
-          if (tollsDone >= TOLLS) {
-            stage = 'hollow';
-            wisps.summonHollow(0, -HALF + 8, pace > 1 ? 8 : 6);
-            hollowWounds = 0;
-            sound.play('rumble');
-            kit.hud.say('The Hollow has come to the north gate. Pulse it when it is close, and dash clear of its ring.', 7);
-          }
-        }
-      } else if (stage === 'leave') {
-        if (player.z < -HALF - 1.3) {
-          score += Math.round((400 + Math.max(0, 420 - time) * 2 + health * 200) * pace);
-          progress = 1;
-          over = true;
-          sound.play('win');
-          kit.store.set(bestSlot(), Math.max(Math.floor(score), Number(kit.store.get(bestSlot())) || 0));
-          kit.end({
-            won: true,
-            title: 'The garden is lit',
-            reason: 'Six braziers burning, the bell rung, the Hollow broken, and you walked out by the north gate.',
-            results: [{ label: 'Time', value: `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}` }, { label: 'Braziers lit', value: `${lit} of 6` }, { label: 'Tolls outlasted', value: String(tollsDone) }],
-          });
-          return;
-        }
-      } else if (stage === 'endless') {
-        for (let i = 0; i < world.braziers.length; i += 1) {
-          const b = world.braziers[i];
-          if (!b.lit) continue;
-          burn[i] -= dt;
-          if (burn[i] <= 0) { b.lit = false; lit = world.braziers.filter((x) => x.lit).length; kit.hud.say('A brazier has burned out.', 3); }
-        }
-        score += lit * dt * 12 * pace;
+      if (hour > SHOW_AT && hour < SHOW_ENDS + 2.5 && Math.abs(ferry.speed) < 2 && inMiddle()) {
+        const before = Math.floor(watched);
+        watched += dt;
+        if (watched < 25 && Math.floor(watched) > before) score += 5;
       }
-      spawnIn -= dt;
-      if (spawnIn <= 0) spawn();
-      wisps.update(dt, clock, player.x, player.z, pace, damage, events);
 
-      // Progress never goes down.
-      let now = 0;
-      if (endless) now = 1 - Math.exp(-time / 240);
-      else if (stage === 'kindle') now = (lit / total) * 0.6;
-      else if (stage === 'bell') now = 0.6;
-      else if (stage === 'toll') now = 0.62 + (tollsDone / TOLLS) * 0.13;
-      else if (stage === 'hollow') now = 0.75 + Math.min(1, hollowWounds / Math.max(1, wisps.hollow.maxHp)) * 0.15;
-      else now = 0.9 + Math.min(0.09, (Math.max(0, -player.z - 20) / (HALF - 20)) * 0.09);
-      progress = Math.max(progress, now);
+      // The last lantern.
+      if (hour > LAST_AT && !toldLast) { toldLast = true; tell('One lantern is left, over the Ferry Steps. It is yours to light.', 5); }
+      if (hour > DAY_ENDS && ending < 0) lightLast(false);
 
-      placeCamera(dt, false);
-      animate(dt, Math.min(1, speed / SPEED), channeling);
-
-      // Sound and the HUD.
-      let danger = 0;
-      if (wisps.hollow.active && !wisps.hollow.dying) danger = Math.max(0, 1 - Math.hypot(wisps.hollow.x - player.x, wisps.hollow.z - player.z) / 18);
-      sound.update(dt, { warmth: world.warmth, speed: Math.min(1, speed / SPEED), fire: nearestFire(), danger });
-
-      const hud = kit.hud;
-      if (stage === 'kindle') hud.objective(`Light the braziers: ${lit} of ${total}`);
-      else if (stage === 'bell') hud.objective('Ring the bell at the centre of the garden');
-      else if (stage === 'toll') hud.objective(`Stay by the bell: toll ${tollsDone} of ${TOLLS}`);
-      else if (stage === 'hollow') hud.objective('Drive off the Hollow at the north gate');
-      else if (stage === 'leave') hud.objective('Leave through the north gate');
-      else hud.objective(`Keep the braziers burning: ${lit} alight`);
-      hud.meter('health', 'Casing', health);
-      hud.meter('pulse', 'Pulse', energy);
-      hud.meter('hollow', 'The Hollow', wisps.hollow.active && !wisps.hollow.dying ? wisps.hollow.hp / wisps.hollow.maxHp : null);
-      hud.counter('dash', 'Dash', String(dashCharges));
-      hud.counter('lit', 'Braziers', `${lit} / ${total}`);
-      hud.counter('score', 'Score', String(Math.floor(score)));
-
-      const markers: Marker[] = [];
-      if (stage === 'kindle' || stage === 'endless') {
-        for (const b of world.braziers) if (!b.lit) markers.push({ x: b.x, y: 3.2, z: b.z, color: 'rgba(255, 176, 87, 0.95)' });
-      } else if (stage === 'bell' || stage === 'toll') {
-        markers.push({ x: 0, y: 7.6, z: 0, color: 'rgba(255, 224, 150, 0.95)', urgent: stage === 'bell' });
-      } else if (stage === 'hollow') {
-        markers.push({ x: wisps.hollow.x, y: 7.5, z: wisps.hollow.z, color: 'rgba(190, 150, 255, 0.95)', urgent: true });
-      } else {
-        markers.push({ x: 0, y: 5, z: -HALF - 1, color: 'rgba(170, 205, 255, 0.95)', urgent: true });
-      }
-      let ringAt: { x: number; y: number; z: number; progress: number } | null = null;
-      if (target !== -2 && channel > 0) {
-        ringAt = target === -1
-          ? { x: 0, y: 4, z: 0, progress: channel / BELL_SECONDS }
-          : { x: world.braziers[target].x, y: 3.2, z: world.braziers[target].z, progress: channel / LIGHT_SECONDS };
-      }
-      drawOverlay(hud.canvas, hud.layout(), { camera, markers, playerX: player.x, playerZ: player.z, health, hurt: hurtFlash, channel: ringAt, reducedMotion: kit.reducedMotion, time: clock });
-
-      if (health <= 0 && !over) {
-        over = true;
-        sound.play('lose');
-        sound.channel(0);
-        particles.burst(player.x, 1, player.z, 50, 5, 1.2, 0.4, 2, 0.7, 0.3, 1);
-        kit.store.set(bestSlot(), Math.max(Math.floor(score), Number(kit.store.get(bestSlot())) || 0));
-        const where: Record<Stage, string> = {
-          kindle: 'Your casing failed before every brazier was lit.',
-          bell: 'Your casing failed on the way to the bell.',
-          toll: 'Your casing failed while the bell was still tolling.',
-          hollow: 'The Hollow put your lantern out.',
-          leave: 'Your casing failed within sight of the gate.',
-          endless: 'The night ran longer than your lantern.',
-        };
-        kit.end({
-          won: false,
-          title: 'The dark closed in',
-          reason: where[stage],
-          results: endless
-            ? [{ label: 'Time held', value: `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}` }, { label: 'Braziers lit', value: String(lit) }]
-            : [{ label: 'Time', value: `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}` }, { label: 'Braziers lit', value: `${lit} of 6` }, { label: 'Tolls outlasted', value: String(tollsDone) }],
-        });
+      progress = Math.max(progress, Math.min(0.98, (hour / DAY_ENDS) * 0.98));
+      animate(dt);
+      steerView(dt, input);
+      sound.update(dt, {
+        warmth: lit / LANTERNS, speed: clamp(Math.abs(ferry.speed) / TOP_SPEED, 0, 1),
+        effort: ferry.berth ? 0 : Math.min(1, Math.hypot(input.move.x, input.move.y)), night: sky.light.night,
+      });
+      speak(dt);
+      showHud(input);
+      if (ending >= 0) {
+        ending += dt;
+        if (ending > EPILOGUE) finish();
       }
     },
     idle(dt: number) {
-      // Title and end screens: the garden stays alive and the camera circles.
-      // No circling after a win: the robot is in the gateway and the camera would pass through its walls.
-      if (!(over && progress >= 1)) camYaw += dt * (started ? 0.12 : 0.07);
-      hurtFlash = Math.max(0, hurtFlash - dt * 2.5);
-      velocity.set(0, 0, 0);
-      dashTimer = 0;
-      placeCamera(dt, false);
-      animate(dt, 0, false);
-      wisps.hover(clock);
-      sound.update(dt, { warmth: world.warmth, speed: 0, fire: nearestFire(), danger: 0 });
-      sound.channel(0);
-      clearOverlay(kit.hud.canvas);
+      // The harbour stays alive behind the title and the end screen.
+      ferry.speed *= Math.exp(-dt);
+      animate(dt);
+      passengers.update(dt, clock, ferry, -1, false, -1);
+      const pace = kit.reducedMotion ? 0 : 1;
+      if (over) {
+        // From the water, looking home at the lit steps.
+        const home = JETTIES[STEPS];
+        const to = Math.atan2(home.x - ferry.x, home.z - ferry.z) + Math.sin(clock * 0.09) * 0.45 * pace;
+        camYaw += turnTo(to, camYaw) * (1 - Math.exp(-dt * 0.4));
+      } else camYaw += dt * 0.035 * pace;
+      camPitch += (0.17 - camPitch) * Math.min(1, dt * 0.5);
+      placeCamera(dt, false, wide + 5, 1.6, menuRoom);
+      sound.update(dt, { warmth: lit / LANTERNS, speed: 0, effort: 0, night: sky.light.night });
     },
     snapshot() {
       return {
         score: Math.max(0, Math.floor(score)),
         progress,
-        health,
-        stats: { dashCharges: maxDash, pulseRange, hitsToFall: Math.round(1 / damage), moveSpeed: SPEED },
+        health: 1,
+        stats: {
+          carried, aboard: passengers.aboard.length, waiting: passengers.waiting.length, lanternsLit: lit, lanternsByYou: litByYou,
+          orangesDelivered: crateIs === 'done' || crateIs === 'landing' ? 1 : 0, bellRings, keeperAnswered: keeperHeard ? 1 : 0,
+          fireworksSeconds: Math.floor(watched), jettiesVisited: visited.size, moored: moored >= 0 ? 1 : 0, distance: Math.round(distance),
+          x: Math.round(ferry.x * 10) / 10, z: Math.round(ferry.z * 10) / 10, heading: Math.round(ferry.heading * 100) / 100, hour: Math.round(hour),
+        },
       };
     },
+    resize(width: number, height: number) {
+      // An upright phone sees a narrow slice, so it is given a taller one from further back.
+      camera.fov = height > width ? 62 : 50;
+      wide = height > width ? 13 : 11.5;
+      menuRoom = height > width ? 0 : 4.5;
+      camera.updateProjectionMatrix();
+    },
   };
-  camYaw = 0.5;
-  placeCamera(0, true);
+
+  // Behind the title: sunset from the middle of the bay, with the first lanterns lit.
+  ferry.putAt(-6, 4, -Math.PI / 2 + 0.25);
+  camYaw = -2.3;
+  camPitch = 0.17;
+  for (const g of [STEPS, MARKET, TEAHOUSE, BOATYARD, GROUP.town, GROUP.stalls, GROUP.buoys + 2, GROUP.buoys + 6]) harbour.lanterns.light(g, -30);
+  sky.set(hour, ferry.x, ferry.z, 0, flash.setRGB(0, 0, 0));
+  placeCamera(0, true, wide + 5, 1.6, menuRoom);
   return game;
 }
 
 export const gameDefinition: GameDefinition = {
-  title: 'Lamplight',
-  tagline: 'Light the garden. Wake the bell. Leave by the gate.',
-  briefing: 'The old garden has gone dark, and something lives in the dark. Roll between the six braziers and light each one, ring the bell at the centre, then drive off what guards the north gate.',
-  theme: { accent: '#ffb057', ink: '#f3ead8', surface: '#0a0f1a' },
-  actions: { primary: 'Pulse', dash: 'Dash', use: 'Light' },
-  options: [
-    { id: 'difficulty', label: 'Difficulty', choices: [{ id: 'standard', label: 'Standard' }, { id: 'hard', label: 'Hard' }] },
-    { id: 'mode', label: 'Mode', choices: [{ id: 'vigil', label: 'Vigil' }, { id: 'endless', label: 'Endless night' }] },
-  ],
+  title: 'Night Ferry',
+  tagline: 'One slow evening on a harbour of paper lanterns',
+  briefing: 'Pilot a small wooden ferry from late afternoon to night. Carry whoever waves, light the lanterns you pass, and stop for the fireworks. You cannot be late, and nothing is lost by drifting.',
+  theme: { accent: '#ffb35c', ink: '#f6ead2', surface: '#141a33' },
+  actions: { jump: 'Bell', use: 'Moor' },
   setup,
 };
