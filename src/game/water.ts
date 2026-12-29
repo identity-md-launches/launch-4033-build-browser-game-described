@@ -2,7 +2,7 @@
 // laid on it as a rippling reflection, so every lantern has its double.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
-import { heightAt } from './map';
+import { clamp, heightAt } from './map';
 import type { Sky } from './sky';
 
 const REACH = 130; // half the width of the map of depths, in metres
@@ -18,13 +18,27 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * world;
 }`;
 
+const RINGS = 5;
+
 const FRAGMENT = `
+#define RINGS ${RINGS}
 uniform sampler2D uWaves; uniform sampler2D uDepth; uniform sampler2D uScene;
 uniform float uTime; uniform float uHasScene; uniform float uGlitter; uniform float uNight; uniform float uHaze;
 uniform vec3 uDeep; uniform vec3 uShallow; uniform vec3 uHorizon; uniform vec3 uZenith; uniform vec3 uHazeColor;
 uniform vec3 uKeyDir; uniform vec3 uKeyColor; uniform vec4 uFerry; uniform vec2 uWake;
+uniform float uRain; uniform vec4 uRings[RINGS];
 varying vec4 vMirror;
 varying vec3 vWorld;
+// One raindrop's ring in each square of a grid, each in its own time.
+vec2 drops(vec2 p, float t) {
+  vec2 cell = floor(p);
+  float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+  float k = fract(t + h);
+  vec2 f = fract(p) - 0.5 + 0.3 * (vec2(h, fract(h * 17.0)) - 0.5);
+  float d = length(f) + 0.0001;
+  float edge = d - k * 0.42;
+  return f / d * sin(edge * 46.0) * exp(-abs(edge) * 24.0) * (1.0 - k);
+}
 void main() {
   vec2 p = vWorld.xz;
   vec3 toEye = cameraPosition - vWorld;
@@ -49,6 +63,21 @@ void main() {
   float wake = step(0.0, behind) * smoothstep(0.75, 0.0, arm) * exp(-behind * 0.085) * uFerry.z;
   float trail = step(0.0, behind) * smoothstep(0.9, 0.0, abs(side)) * exp(-behind * 0.2) * uFerry.z;
   tilt += vec2(-fwd.y, fwd.x) * sign(side) * wake * 0.24;
+
+  // Rings from the bell, the net, and whatever is set down on the water. Loud ones carry light.
+  vec3 carried = vec3(0.0);
+  for (int i = 0; i < RINGS; i += 1) {
+    vec4 one = uRings[i];
+    if (one.w <= 0.0 || one.z < 0.0) continue;
+    vec2 to = p - one.xy;
+    float d = length(to) + 0.001;
+    float at = d - one.z * (3.0 + one.w * 9.0);
+    float width = 1.0 + one.w * 1.2;
+    float band = exp(-at * at / (width * width)) * exp(-one.z * 0.85) * one.w;
+    tilt += to / d * sin(at * 3.4) * band * 0.9;
+    carried += vec3(1.0, 0.62, 0.26) * band * smoothstep(0.55, 1.0, one.w);
+  }
+  if (uRain > 0.01) tilt += (drops(p * 0.9, uTime * 1.1) + drops(p * 1.5 + 7.3, uTime * 1.4 + 0.4)) * uRain * 0.8 * smoothstep(55.0, 8.0, away);
 
   float calm = 1.0 / (1.0 + away * 0.012);
   vec3 n = normalize(vec3(-tilt.x * calm, 1.0, -tilt.y * calm));
@@ -89,6 +118,8 @@ void main() {
   foam += (wake * 0.6 + trail * 0.45) * smoothstep(0.38, 0.66, c.b * 0.7 + a.b * 0.35);
   col = mix(col, mix(uHorizon, vec3(1.0), 0.45) * mix(0.95, 0.24, uNight), clamp(foam, 0.0, 0.75));
 
+  col += carried * (0.35 + 0.4 * uNight) * (0.6 + 0.8 * c.b);
+
   float haze = 1.0 - exp(-uHaze * uHaze * away * away);
   col = mix(col, mix(uHazeColor, uHorizon, smoothstep(300.0, 800.0, away)), haze);
   gl_FragColor = vec4(col, 1.0);
@@ -99,6 +130,8 @@ void main() {
 export interface Water {
   /** speed is 0 to 1. */
   update(time: number, x: number, z: number, heading: number, speed: number): void;
+  /** A ring running out over the water from a place. 1 is the bell, and carries light; a splash is about 0.3. */
+  ripple(x: number, z: number, strength: number): void;
   /** Draws the reflection. Called before the frame itself is drawn. */
   mirror(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera): void;
 }
@@ -124,11 +157,16 @@ function depthMap(): THREE.DataTexture {
 export function buildWater(kit: Kit, scene: THREE.Scene, sky: Sky): Water {
   const light = sky.light;
   const target = new THREE.WebGLRenderTarget(16, 16, { type: THREE.HalfFloatType });
+  const rings: THREE.Vector4[] = [];
+  for (let i = 0; i < RINGS; i += 1) rings.push(new THREE.Vector4(0, 0, -1, 0));
+  let nextRing = 0;
+  let clock = 0;
   const uniforms = {
     uWaves: { value: sky.noise }, uDepth: { value: depthMap() }, uScene: { value: target.texture }, uMirror: { value: new THREE.Matrix4() },
     uTime: { value: 0 }, uHasScene: { value: 0 }, uGlitter: { value: 1 }, uNight: { value: 0 }, uHaze: { value: 0.0033 },
     uDeep: { value: light.deep }, uShallow: { value: light.shallow }, uHorizon: { value: light.horizon }, uZenith: { value: light.zenith }, uHazeColor: { value: light.haze },
     uKeyDir: { value: light.keyDir }, uKeyColor: { value: light.keyColor }, uFerry: { value: new THREE.Vector4() }, uWake: { value: new THREE.Vector2(0, 1) },
+    uRain: { value: 0 }, uRings: { value: rings },
   };
   const material = new THREE.ShaderMaterial({ uniforms, vertexShader: VERTEX, fragmentShader: FRAGMENT });
   const sheet = new THREE.Mesh(new THREE.CircleGeometry(880, 72).rotateX(-Math.PI / 2), material);
@@ -148,10 +186,19 @@ export function buildWater(kit: Kit, scene: THREE.Scene, sky: Sky): Water {
   return {
     update(time, x, z, heading, speed) {
       uniforms.uTime.value = time;
+      const dt = clamp(time - clock, 0, 0.1);
+      clock = time;
+      for (const ring of rings) if (ring.w > 0) { ring.z += dt; if (ring.z > 7) ring.w = 0; }
+      uniforms.uRain.value = light.rain;
+      uniforms.uHaze.value = light.thick;
       uniforms.uGlitter.value = light.glitter;
       uniforms.uNight.value = light.night;
       uniforms.uFerry.value.set(x, z, speed, 0);
       uniforms.uWake.value.set(Math.sin(heading), Math.cos(heading));
+    },
+    ripple(x, z, strength) {
+      rings[nextRing].set(x, z, 0, strength);
+      nextRing = (nextRing + 1) % RINGS;
     },
     mirror(renderer, camera) {
       // The reflection borrows the shadows of the frame before, so it sits out the first one.

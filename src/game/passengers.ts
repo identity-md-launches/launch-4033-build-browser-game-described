@@ -1,6 +1,7 @@
 // The people who take the ferry. Someone walks out along a jetty, waves,
 // steps aboard when the ferry lies alongside, rides, and steps off where they
-// were going. Nobody leaves for being kept waiting.
+// were going. Nobody leaves for being kept waiting. More people come down to
+// a jetty from which open lily lights can be seen, and the bell calls them too.
 import * as THREE from 'three';
 import type { Materials } from './builder';
 import { DECK_Y, type Ferry, SEATS } from './ferry';
@@ -34,7 +35,12 @@ export interface Rider {
   t: number;
   stand: number;
   start: THREE.Vector3;
+  /** Came down because of the lily lights. */
+  drawn: boolean;
 }
+
+/** What the riders need to know of the evening around them. */
+export interface Evening { more: boolean; near: number; rain: number; lights: readonly number[] }
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -48,22 +54,30 @@ export class Passengers {
   private turn = new THREE.Quaternion();
   private gap = 0;
 
-  constructor(scene: THREE.Scene, materials: Materials, private onBoard: (r: Rider) => void, private onLand: (r: Rider) => void) {
+  constructor(scene: THREE.Scene, materials: Materials, private onBoard: (r: Rider) => void, private onLand: (r: Rider) => void, private onDrawn: (r: Rider) => void) {
     this.riders = TRAITS.map((trait, i) => {
       const person = new Person(materials, trait.looks, i * 2 + 1);
       person.group.visible = false;
       scene.add(person.group);
-      return { trait, person, where: 'away', from: 0, to: 0, seat: -1, t: 0, stand: 0, start: new THREE.Vector3() };
+      return { trait, person, where: 'away', from: 0, to: 0, seat: -1, t: 0, stand: 0, start: new THREE.Vector3(), drawn: false };
     });
   }
 
   reset(): void {
     for (const r of this.riders) { r.where = 'away'; r.person.group.visible = false; r.seat = -1; }
     this.next = 0;
-    this.wait = 9;
+    this.wait = 14;
     this.gap = 0;
     // The first is already on the Ferry Steps, bound for the market.
     this.bring(0, 1, true);
+  }
+
+  /** The bell: someone sets out at once for a jetty where nobody is waiting. Returns whether anyone does. */
+  call(jetty: number): boolean {
+    if (this.riders.some((r) => r.from === jetty && (r.where === 'waiting' || r.where === 'arriving')) || this.waiting.length > 3) return false;
+    const others = [0, 1, 2, 3].filter((j) => j !== jetty && j !== this.lastTo);
+    this.wait = Math.max(this.wait, 7);
+    return this.bring(jetty, others[Math.floor(Math.random() * others.length)], false) !== null;
   }
 
   get aboard(): Rider[] { return this.riders.filter((r) => r.where === 'aboard' || r.where === 'boarding'); }
@@ -80,7 +94,7 @@ export class Passengers {
     return -1;
   }
 
-  private bring(from: number, to: number, already: boolean): void {
+  private bring(from: number, to: number, already: boolean): Rider | null {
     for (let k = 0; k < this.riders.length; k += 1) {
       const r = this.riders[(this.next + k) % this.riders.length];
       if (r.where !== 'away') continue;
@@ -92,25 +106,33 @@ export class Passengers {
       r.t = already ? 0 : -(JETTIES[from].walk + 1);
       r.stand = (Math.random() - 0.5) * 3.4;
       r.person.group.visible = true;
-      return;
+      r.drawn = false;
+      return r;
     }
+    return null;
   }
 
-  /** moored is the jetty the ferry lies at, or -1. more is false once no one else sets out for the evening. */
-  update(dt: number, time: number, ferry: Ferry, moored: number, more: boolean, near: number): void {
+  /** moored is the jetty the ferry lies at, or -1. evening.more is false once no one else sets out. */
+  update(dt: number, time: number, ferry: Ferry, moored: number, evening: Evening): void {
+    const { more, near, lights } = evening;
+    const lure = [0, 1, 2, 3].filter((j) => lights[j] > 0);
     this.wait -= dt;
     this.gap -= dt;
-    if (more && this.wait <= 0 && this.waiting.length < 2) {
-      this.wait = 8;
+    if (more && this.wait <= 0 && this.waiting.length < (lure.length > 0 ? 3 : 2)) {
+      this.wait = lure.length > 0 ? 5 : 9;
       const open = [0, 1, 2, 3].filter((j) => j !== near && !this.riders.some((r) => (r.from === j && (r.where === 'waiting' || r.where === 'arriving')) || (r.to === j && r.where === 'leaving')));
       if (open.length > 0) {
-        const from = open[Math.floor(Math.random() * open.length)];
+        // Most of the time, to where there are lily lights to see.
+        const bright = open.filter((j) => lure.includes(j));
+        const drawn = bright.length > 0 && Math.random() < 0.75;
+        const from = drawn ? bright[Math.floor(Math.random() * bright.length)] : open[Math.floor(Math.random() * open.length)];
         // Not where the last one was going, so the evening visits every shore.
         const others = [0, 1, 2, 3].filter((j) => j !== from && j !== this.lastTo);
-        this.bring(from, others[Math.floor(Math.random() * others.length)], false);
+        const r = this.bring(from, others[Math.floor(Math.random() * others.length)], false);
+        if (r && drawn) { r.drawn = true; this.onDrawn(r); }
       }
     }
-    for (const r of this.riders) this.step(r, dt, time, ferry, moored);
+    for (const r of this.riders) { this.step(r, dt, time, ferry, moored); if (r.where !== 'away') r.person.shelter(dt, evening.rain > 0.3); }
   }
 
   private step(r: Rider, dt: number, time: number, ferry: Ferry, moored: number): void {

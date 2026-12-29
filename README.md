@@ -1,4 +1,62 @@
-# Tokies game template
+# Night Ferry
+
+A calm 3D browser game. Row a small wooden ferry around a harbour hung with paper lanterns, from late
+afternoon to night. A day lasts 6 to 7.5 minutes, ends when the last lantern is lit, and cannot be failed.
+
+## Install, preview, rebuild
+
+Node 20 or newer.
+
+```bash
+npm ci
+npm run dev                # play from source
+npm run build              # source check, then a static export in dist/
+npx vite preview           # serve dist/ as it will be hosted
+npx tsc --noEmit           # typecheck
+```
+
+`dist/` uses relative addresses, so any static host or subpath will serve it. `npm run build` empties
+`dist/` first. It does not recreate the head tags of `dist/index.html` (title, description, favicon,
+`og:` tags), `dist/favicon.svg` or `dist/og.jpg`: those were added to the export afterwards, because
+the root `index.html` belongs to the platform. Restore them with
+`git checkout -- dist/favicon.svg dist/og.jpg` and copy the tags across. A site that needs a full
+address for the share image should make `og:image` absolute once it has a name.
+
+## What there is to do, and how it joins up
+
+| Do this | And this happens |
+| --- | --- |
+| Carry someone who waves | They leave a candle, and send up a sky lantern at the end of the day |
+| Net a lily pod | With a candle it makes a lily light |
+| Plant a lily light | It grows and opens. People come down to the nearest jetty that can see it, up to 40 m off |
+| Take the oranges to the Teahouse | You get a pot of tea, and passengers then leave two candles |
+| Ring the bell | Someone sets out for a nearby jetty where nobody is waiting |
+| Ring it for the lighthouse keeper | The great lamp comes on, every pod in the bay shines, and the nearest two are pinned however far off |
+| Wait out the shower | More pods wash down from the hills, and lily lights grow faster |
+
+Small aims, all optional: carry five people, deliver the oranges, plant four lily lights, ring for the
+keeper, watch 15 seconds of fireworks.
+
+| Action | Keyboard and mouse | Controller | Touch |
+| --- | --- | --- | --- |
+| Row and steer | W A S D or arrows | Left stick | Drag on the left |
+| Look | Mouse or I J K L | Right stick | Drag on the right |
+| Net | F or left button | Right trigger | Net |
+| Plant | G or right button | Left trigger | Plant |
+| Bell | Space | A | Bell |
+| Moor, or hold still | E | X | Moor |
+
+## Checked
+
+Results, method and what was not checked are in the validation record at the end of
+[DESIGN.md](DESIGN.md). In short: typecheck and build pass, 36 interaction checks pass across keyboard,
+touch and controller, and six whole days ran from start to summary on the final source.
+
+---
+
+The rest of this file describes the template the game is built on.
+
+## Tokies game template
 
 A Vite + Three.js starting point for the browser games that launch on Tokies.
 A game built on it runs in a sandboxed frame with no network, generates everything
@@ -8,9 +66,7 @@ One kit serves every kind of game. The brief of each job says which kind it is b
 (an adventure, an arcade game, a joke game, a puzzle, a calm place, or whatever its
 creator described) and with that how long a run is, how it ends and what it is scored on.
 
-The sample game is Lamplight: a lamplighter crossing a fogbound ruin at night.
-
-## Run it
+### Run the template
 
 ```bash
 npm install
@@ -28,7 +84,7 @@ npm run build
 stops, naming the file, the line and the reason, if the publisher would refuse the source.
 `npm run check` runs that reading alone. It takes a few seconds and uses no network.
 
-## How it is split
+### How it is split
 
 - `src/platform/kit` is the platform kit. It owns the renderer, the frame loop, all
   input, the title, pause, settings, controls and end screens, the audio output and
@@ -44,7 +100,7 @@ stops, naming the file, the line and the reason, if the publisher would refuse t
   with every place items touch marked `ITEMS`, for a later items job to read. To run
   it, copy the three over `src/game`.
 
-## Rules for anyone building on this
+### Rules for anyone building on this
 
 Read [TEMPLATE_RULES.md](TEMPLATE_RULES.md) first. In short:
 

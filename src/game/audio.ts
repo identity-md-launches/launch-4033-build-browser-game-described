@@ -3,11 +3,11 @@
 // sound for each thing that happens. All of it goes to the kit's output.
 import type { Kit } from '../platform/kit/types';
 
-export type SoundName = 'bell' | 'answer' | 'board' | 'land' | 'kindle' | 'crate' | 'cast' | 'bump' | 'rise' | 'last' | 'gull';
+export type SoundName = 'bell' | 'answer' | 'board' | 'land' | 'kindle' | 'crate' | 'cast' | 'bump' | 'rise' | 'last' | 'gull' | 'net' | 'catch' | 'plant' | 'open' | 'aim' | 'call' | 'tap' | 'hold' | 'release';
 
 export interface Sound {
   /** warmth: share of lanterns lit. speed: of the ferry, 0 to 1. effort: how hard the oar works, 0 to 1. */
-  update(dt: number, state: { warmth: number; speed: number; effort: number; night: number }): void;
+  update(dt: number, state: { warmth: number; speed: number; effort: number; night: number; rain: number }): void;
   play(name: SoundName): void;
   burst(size: number): void;
 }
@@ -55,6 +55,8 @@ export function createSound(kit: Kit): Sound {
   const lap = bed('bandpass', 620, 0.6, 0.03);
   const wash = bed('bandpass', 950, 0.5, 0);
   const air = bed('bandpass', 2600, 0.4, 0.006);
+  const rainfall = bed('highpass', 2300, 0.3, 0);
+  const rainLow = bed('bandpass', 1100, 0.5, 0);
 
   const voice = (type: OscillatorType, frequency: number, level: number, attack: number, length: number, delay = 0, reverb = 0.5, detune = 0): OscillatorNode => {
     const t = ctx.currentTime + delay;
@@ -125,6 +127,9 @@ export function createSound(kit: Kit): Sound {
       deep.gain.gain.setTargetAtTime(0.12 + wave * 0.05 + state.speed * 0.06, now, 0.4);
       wash.gain.gain.setTargetAtTime(state.speed * 0.052, now, 0.35);
       wash.filter.frequency.setTargetAtTime(620 + state.speed * 700, now, 0.4);
+      rainfall.gain.gain.setTargetAtTime(state.rain * 0.026, now, 0.6);
+      rainLow.gain.gain.setTargetAtTime(state.rain * 0.034, now, 0.6);
+      if (state.rain > 0.2 && Math.random() < dt * 9 * state.rain) voice('sine', 900 + Math.random() * 1500, 0.006, 0.002, 0.05, 0, 0.5);
       air.gain.gain.setTargetAtTime(0.007 * (1 - state.night * 0.6), now, 1);
 
       // The oar: a soft push of water at each stroke, and the creak of its lock.
@@ -156,7 +161,7 @@ export function createSound(kit: Kit): Sound {
       nextGull -= dt;
       if (nextGull <= 0) {
         nextGull = 7 + Math.random() * 11;
-        if (state.night < 0.35) for (let i = 0; i < 2 + Math.floor(Math.random() * 2); i += 1) {
+        if (state.night < 0.35 && state.rain < 0.3) for (let i = 0; i < 2 + Math.floor(Math.random() * 2); i += 1) {
           const cry = voice('sawtooth', 1150, 0.007, 0.04, 0.26, i * 0.34, 0.9);
           cry.frequency.setValueAtTime(980, now + i * 0.34);
           cry.frequency.linearRampToValueAtTime(1420, now + i * 0.34 + 0.09);
@@ -180,6 +185,15 @@ export function createSound(kit: Kit): Sound {
       else if (name === 'bump') { puff('lowpass', 170, 1.2, 0.26, 0.005, 0.2, 0, 70, 0.3); }
       else if (name === 'rise') { puff('bandpass', 700, 3, 0.02, 0.5, 0.9, 0, 2300, 0.8); }
       else if (name === 'gull') { nextGull = 0; }
+      else if (name === 'net') { puff('bandpass', 900, 0.6, 0.11, 0.05, 0.3, 0.12, 380, 0.3); puff('highpass', 2400, 0.4, 0.03, 0.02, 0.22, 0.2, 1800, 0.3); }
+      else if (name === 'catch') { pluck(16, 0.07); pluck(21, 0.06, 0.09); puff('lowpass', 420, 1, 0.12, 0.004, 0.08, 0, 160); }
+      else if (name === 'plant') { puff('lowpass', 500, 0.9, 0.16, 0.01, 0.2, 0, 160); [0, 7, 14].forEach((n, i) => pluck(n + 4, 0.07, 0.08 + i * 0.12)); }
+      else if (name === 'open') { [4, 9, 16, 21].forEach((n, i) => voice('sine', step(n), 0.035, 0.5, 2.6, i * 0.16, 0.9)); }
+      else if (name === 'aim') { [7, 12, 16, 19].forEach((n, i) => pluck(n, 0.085, i * 0.11)); strike(698.46, 0.03, 0.44); }
+      else if (name === 'call') { [12, 16].forEach((n, i) => voice('triangle', step(n), 0.03, 0.05, 0.4, 0.9 + i * 0.28, 0.9)); }
+      else if (name === 'tap') { pluck(-5, 0.05); }
+      else if (name === 'hold') { puff('bandpass', 520, 0.7, 0.12, 0.08, 0.7, 0, 220, 0.3); }
+      else if (name === 'release') { const n = SCALE[Math.floor(Math.random() * 5)]; pluck(n + 12, 0.04); puff('bandpass', 900, 0.8, 0.02, 0.2, 0.7, 0, 1500, 0.8); }
       else if (name === 'last') { [0, 4, 7, 12, 16, 19, 24].forEach((n, i) => pluck(n, 0.1, i * 0.19)); strike(349.23, 0.09, 1.5); }
     },
     burst(size) {

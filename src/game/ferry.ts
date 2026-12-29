@@ -71,6 +71,8 @@ export const SEATS = [
 ];
 export const DECK_Y = 0.2;
 export const CRATE_PLACE = new THREE.Vector3(0, 0.36, 1.85);
+export const BASKET_PLACE = new THREE.Vector3(0, 0.5, -0.9);
+export const KETTLE_PLACE = new THREE.Vector3(0, 0.72, 0.5);
 export const FERRY_RADIUS = 1.2;
 export const TOP_SPEED = 8.4;
 
@@ -96,6 +98,14 @@ export class Ferry {
   private pilot: Person;
   private glow: THREE.InstancedBufferAttribute;
   private lampLevel = 0;
+  /** The net on its pole. swing runs from 1 to 0 as it goes over the side and back. */
+  private net = new THREE.Group();
+  private swing = 0;
+  private netSide = 1;
+  private resting = 0;
+  private flare = 0;
+  private cargo: Array<{ group: THREE.Group; kind: 'pod' | 'candle' | 'tea'; place: number; size: number; speed: number }> = [];
+  private aboard = { pods: 0, candles: 0, tea: false };
 
   constructor(materials: Materials) {
     const b = new Builder();
@@ -157,13 +167,74 @@ export class Ferry {
     this.oar.position.set(-0.25, 0.92, -3.35);
     this.tilt.add(this.oar);
 
+    this.stow(materials);
     this.pilot = new Person(materials, { coat: 0x2f5a6a, hat: 0xd8c39a, hatKind: 'straw', size: 1 }, 1);
     this.pilot.group.position.set(-0.2, DECK_Y, -2.75);
     this.tilt.add(this.pilot.group);
     this.group.add(this.tilt);
   }
 
-  ring(): void { this.bellSpeed = 9; }
+  /** The net, and the places where pods, candles and the teapot are kept. */
+  private stow(materials: Materials): void {
+    const n = new Builder();
+    n.bar('wood', new THREE.Vector3(0, -0.4, 0), new THREE.Vector3(0, 2.3, 0), 0.028, 0xc99a63, 6);
+    n.add('wood', new THREE.TorusGeometry(0.3, 0.022, 6, 18), 0x8b5c37, place(0, 2.6, 0));
+    n.add('cloth', new THREE.ConeGeometry(0.29, 0.5, 12, 3, true), 0xe9dfc6, place(0, 2.6, -0.24, 0, 1, 1, 1, -Math.PI / 2));
+    n.build(materials, this.net);
+    this.net.position.set(0.78, 0.62, -2.35);
+    this.tilt.add(this.net);
+    const basket = new Builder();
+    basket.add('wood', new THREE.CylinderGeometry(0.36, 0.28, 0.24, 14, 1, true), 0xb58a5c, place(0, 0.32, -0.9));
+    basket.add('wood', new THREE.TorusGeometry(0.36, 0.03, 6, 16), 0x8b5c37, place(0, 0.44, -0.9, 0, 1, 1, 1, Math.PI / 2));
+    basket.build(materials, this.tilt);
+    const keep = (kind: 'pod' | 'candle' | 'tea', index: number, x: number, y: number, z: number, fill: (b: Builder) => void): void => {
+      const b = new Builder();
+      fill(b);
+      const group = new THREE.Group();
+      b.build(materials, group, false);
+      group.position.set(x, y, z);
+      group.visible = false;
+      this.tilt.add(group);
+      this.cargo.push({ group, kind, place: index, size: 0, speed: 0 });
+    };
+    for (let i = 0; i < 5; i += 1) {
+      const a = i * 1.257;
+      keep('pod', i, i === 4 ? 0 : Math.cos(a) * 0.19, i === 4 ? 0.52 : 0.42, -0.9 + (i === 4 ? 0 : Math.sin(a) * 0.19), (b) => {
+        b.add('leaf', new THREE.SphereGeometry(0.1, 10, 8), 0x7fae62, place(0, 0, 0, 0, 1, 0.8, 1));
+        b.add('leaf', new THREE.ConeGeometry(0.075, 0.2, 8), 0xffc9cf, place(0, 0.12, 0));
+      });
+    }
+    for (let i = 0; i < 6; i += 1) keep('candle', i, -0.5 + i * 0.2, 0.54, -1.75, (b) => {
+      b.post('plaster', 0.045, 0.05, 0.2, 0, 0.1, 0, 0xf6ead2, 9);
+      b.post('plaster', 0.08, 0.08, 0.025, 0, 0.012, 0, 0xd9a94a, 10);
+    });
+    keep('tea', 0, 0, 0.22, 0.35, (b) => {
+      b.box('wood', 0.5, 0.12, 0.4, 0, 0.06, 0, 0x8b5c37);
+      b.add('stone', new THREE.SphereGeometry(0.15, 14, 10), 0x46606a, place(0, 0.26, 0, 0, 1, 0.85, 1));
+      b.add('stone', new THREE.TorusGeometry(0.11, 0.016, 5, 12, Math.PI), 0x3a4a52, place(0, 0.34, 0));
+      b.add('stone', new THREE.CylinderGeometry(0.02, 0.035, 0.16, 7), 0x46606a, place(0, 0.29, 0.17, 0, 1, 1, 1, 0.9));
+      for (const s of [-1, 1]) b.post('plaster', 0.045, 0.035, 0.06, s * 0.19, 0.15, 0.1, 0xf4ead9, 9);
+    });
+  }
+
+  /** What is aboard. New things pop into their places. */
+  carry(pods: number, candles: number, tea: boolean): void { this.aboard = { pods, candles, tea }; }
+
+  ring(): void { this.bellSpeed = 9; this.flare = 1; }
+
+  /** The net goes over the side the given place is on. */
+  dip(x: number, z: number): void {
+    const across = (x - this.x) * Math.cos(this.heading) - (z - this.z) * Math.sin(this.heading);
+    this.netSide = across >= 0 ? 1 : -1;
+    this.swing = 1;
+  }
+  get dipping(): boolean { return this.swing > 0.3; }
+
+  /** Holds the oar still in the water, which brings the ferry to a stop. */
+  rest(): void { this.resting = 1.3; }
+
+  /** A tug on the mooring rope. */
+  tug(): void { this.roll += 0.09; }
 
   /** Puts the ferry down somewhere, at rest. */
   putAt(x: number, z: number, heading: number): void {
@@ -195,8 +266,10 @@ export class Ferry {
       this.settled = Math.hypot(dx, dz) < 0.45;
       return 0;
     }
-    const want = ahead > 0 ? ahead * TOP_SPEED : ahead * 3.2;
-    const rate = Math.abs(ahead) > 0.05 ? 1.05 : 0.34;
+    this.resting = Math.max(0, this.resting - dt);
+    if (Math.abs(ahead) > 0.3 && this.resting < 0.8) this.resting = 0;
+    const want = this.resting > 0 ? 0 : ahead > 0 ? ahead * TOP_SPEED : ahead * 3.2;
+    const rate = this.resting > 0 ? 2.6 : Math.abs(ahead) > 0.05 ? 1.05 : 0.34;
     this.speed += (want - this.speed) * (1 - Math.exp(-dt * rate));
     // The oar can turn the ferry on the spot, but it answers better under way.
     const bite = 0.55 + 0.45 * clamp(Math.abs(this.speed) / 4, 0, 1);
@@ -246,9 +319,22 @@ export class Ferry {
     this.bellSwing += this.bellSpeed * dt;
     this.bell.rotation.x = clamp(this.bellSwing, -0.8, 0.8);
 
+    this.swing = Math.max(0, this.swing - dt / 0.85);
+    const over = Math.sin(Math.PI * Math.min(1, 1 - this.swing)) * (this.swing > 0 ? 1 : 0);
+    this.net.position.x += (this.netSide * 0.78 - this.net.position.x) * Math.min(1, dt * 16);
+    this.net.rotation.set(-0.34 + over * 0.5, 0, -this.netSide * (0.06 + over * 1.85));
+    for (const c of this.cargo) {
+      const has = c.kind === 'tea' ? this.aboard.tea : c.place < (c.kind === 'pod' ? this.aboard.pods : this.aboard.candles);
+      // A small spring, so each thing lands with a bounce.
+      c.speed += ((has ? 1 : 0) - c.size) * 190 * dt - c.speed * Math.min(1, 13 * dt);
+      c.size = clamp(c.size + c.speed * dt, 0, 1.5);
+      c.group.visible = has || c.size > 0.04;
+      c.group.scale.setScalar(Math.max(0.02, c.size));
+    }
+    this.flare = Math.max(0, this.flare - dt * 0.8);
     this.lampLevel += (dusk - this.lampLevel) * Math.min(1, dt * 1.5);
     for (let i = 0; i < this.glow.count; i += 1) {
-      const g = this.lampLevel * 1.7 * (0.93 + 0.07 * Math.sin(time * 6 + i * 2));
+      const g = (this.lampLevel * 1.7 + this.flare * (steady ? 0.3 : 1.1)) * (0.93 + 0.07 * Math.sin(time * 6 + i * 2));
       this.glow.setXYZ(i, g, g * 0.5, g * 0.17);
     }
     this.glow.needsUpdate = true;

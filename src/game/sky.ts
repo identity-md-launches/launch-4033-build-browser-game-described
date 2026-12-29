@@ -1,12 +1,13 @@
 // The day, from late afternoon to night: the colours of the sky, the sun, the
-// moon, the haze, and the one light that casts shadows. Everything that
+// moon, the haze, the cloud and the rainbow of a passing shower, and the one light that casts shadows. Everything that
 // depends on the hour reads it from here.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
+import type { Weather } from './day';
 import { clamp, mix, smooth } from './map';
 import { waveTexture } from './textures';
 
-/** The hour is counted in seconds of play: 0 is late afternoon, 125 is sunset, 205 is full night. */
+/** The hour of light: -60 is where the day starts, 0 is late afternoon, 125 is sunset, 205 is full night. day.ts turns seconds of play into it. */
 export const SUNSET = 125;
 export const NIGHTFALL = 205;
 
@@ -19,6 +20,7 @@ interface Hour {
 
 const c = (hex: number): THREE.Color => new THREE.Color(hex);
 const HOURS: Hour[] = [
+  { at: -60, zenith: c(0x3f8fd0), horizon: c(0xd9e6e4), glow: c(0xffe2a8), sun: c(0xfff0d0), haze: c(0xcfdcd8), above: c(0xc2dcf0), below: c(0x9a9068), deep: c(0x176a78), shallow: c(0x74c4b0), sunPower: 3.5, ambient: 1.2 },
   { at: 0, zenith: c(0x4d86bd), horizon: c(0xf2d3a4), glow: c(0xffbe6e), sun: c(0xffd7a0), haze: c(0xe2c9a6), above: c(0xb4cbe0), below: c(0x9a7f5e), deep: c(0x1c5a66), shallow: c(0x67ab9c), sunPower: 3.3, ambient: 1.15 },
   { at: 80, zenith: c(0x47699f), horizon: c(0xf5ae72), glow: c(0xff9340), sun: c(0xffb068), haze: c(0xd9a47c), above: c(0xa3adc9), below: c(0x916650), deep: c(0x1d4a5e), shallow: c(0x5a8f8c), sunPower: 2.7, ambient: 1.0 },
   { at: SUNSET, zenith: c(0x35427c), horizon: c(0xe58468), glow: c(0xff6f3a), sun: c(0xff7c42), haze: c(0xb0776e), above: c(0x8588b4), below: c(0x6d4c4c), deep: c(0x1b3453), shallow: c(0x45667a), sunPower: 0.9, ambient: 0.85 },
@@ -37,7 +39,7 @@ void main() {
 const FRAGMENT = `
 uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uGlow;
 uniform vec3 uSunDir; uniform vec3 uSunColor; uniform vec3 uMoonDir;
-uniform float uNight; uniform float uTime; uniform float uDisc;
+uniform float uNight; uniform float uTime; uniform float uDisc; uniform float uCover; uniform float uBow;
 uniform sampler2D uNoise;
 varying vec3 vDir;
 float hash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
@@ -52,9 +54,16 @@ void main() {
   vec2 plane = d.xz / (d.y + 0.16);
   float n = texture2D(uNoise, plane * 0.045 + vec2(uTime * 0.0006, 0.0)).b * 0.6
           + texture2D(uNoise, plane * vec2(0.13, 0.17) + vec2(uTime * 0.0011, 0.3)).b * 0.4;
-  float cloud = smoothstep(0.5, 0.78, n) * smoothstep(0.015, 0.16, d.y);
+  float cloud = smoothstep(0.5 - uCover * 0.42, 0.78 - uCover * 0.36, n) * smoothstep(0.015, 0.16 - uCover * 0.1, d.y);
   vec3 lit = mix(uHorizon, uGlow, 0.35 + 0.5 * pow(s, 3.0)) * mix(1.0, 0.75, uNight);
-  col = mix(col, lit, cloud * mix(0.62, 0.35, uNight));
+  lit = mix(lit, dot(lit, vec3(0.3, 0.5, 0.2)) * vec3(0.62, 0.68, 0.76) * (0.75 + 0.5 * n), uCover * 0.75);
+  col = mix(col, lit, cloud * mix(mix(0.62, 0.35, uNight), 0.9, uCover));
+  // The rainbow stands opposite the sun, red on the outside.
+  if (uBow > 0.001) {
+    float from = acos(clamp(dot(d, -uSunDir), -1.0, 1.0));
+    vec3 band = (vec3(from) - vec3(0.752, 0.728, 0.704)) / 0.0145;
+    col += exp(-band * band) * vec3(1.0, 0.8, 1.05) * uBow * 0.3 * smoothstep(-0.02, 0.05, d.y);
+  }
   // Stars, none of them behind the cloud.
   vec3 cell = floor(d * 190.0);
   float star = step(0.9962, hash(cell)) * smoothstep(0.03, 0.3, d.y) * smoothstep(0.5, 0.08, length(fract(d * 190.0) - 0.5));
@@ -62,7 +71,7 @@ void main() {
   col += vec3(0.8, 0.88, 1.0) * star * wink * smoothstep(0.35, 1.0, uNight) * (1.0 - cloud) * (0.6 + 1.5 * hash(cell + 1.0));
   // The sun and the moon.
   float disc = smoothstep(0.99925, 0.99955, dot(d, uSunDir)) * uDisc * smoothstep(-0.02, 0.01, d.y);
-  col += uSunColor * disc * 5.0;
+  col += uSunColor * disc * 5.0 * (1.0 - uCover * 0.95);
   float m = max(dot(d, uMoonDir), 0.0);
   vec3 seen = d - uMoonDir * dot(d, uMoonDir);
   float marks = 0.82 + 0.3 * texture2D(uNoise, seen.xz * 3.0 + 0.2).b;
@@ -72,6 +81,8 @@ void main() {
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
+
+const GREY = new THREE.Color();
 
 /** What the rest of the game may read of the hour. */
 export interface Light {
@@ -87,21 +98,26 @@ export interface Light {
   readonly horizon: THREE.Color;
   readonly zenith: THREE.Color;
   night: number;
+  /** How thick the air is, for the scene's fog and the water's. */
+  thick: number;
+  rain: number;
 }
 
 export interface Sky {
   readonly light: Light;
   readonly noise: THREE.DataTexture;
   /** Set the hour. x and z are where the shadows are centred, flash a brief brightening of the air. */
-  set(hour: number, x: number, z: number, time: number, flash: THREE.Color): void;
+  set(hour: number, x: number, z: number, time: number, flash: THREE.Color, weather: Weather): void;
 }
+
+const CLEAR = 0.0033;
 
 export function buildSky(kit: Kit, scene: THREE.Scene): Sky {
   const noise = waveTexture();
   const uniforms = {
     uZenith: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uGlow: { value: new THREE.Color() },
     uSunDir: { value: new THREE.Vector3(-1, 0.2, 0) }, uSunColor: { value: new THREE.Color() }, uMoonDir: { value: new THREE.Vector3(1, 0.4, 0) },
-    uNight: { value: 0 }, uTime: { value: 0 }, uDisc: { value: 1 }, uNoise: { value: noise },
+    uNight: { value: 0 }, uTime: { value: 0 }, uDisc: { value: 1 }, uCover: { value: 0 }, uBow: { value: 0 }, uNoise: { value: noise },
   };
   const material = new THREE.ShaderMaterial({ uniforms, vertexShader: VERTEX, fragmentShader: FRAGMENT, side: THREE.BackSide, depthWrite: false, fog: false });
   const dome = new THREE.Mesh(new THREE.SphereGeometry(900, 48, 24), material);
@@ -109,7 +125,7 @@ export function buildSky(kit: Kit, scene: THREE.Scene): Sky {
   dome.renderOrder = -10;
   scene.add(dome);
 
-  const fog = new THREE.FogExp2(0xffffff, 0.0033);
+  const fog = new THREE.FogExp2(0xffffff, CLEAR);
   scene.fog = fog;
   const air = new THREE.HemisphereLight(0xffffff, 0xffffff, 1);
   scene.add(air);
@@ -130,7 +146,7 @@ export function buildSky(kit: Kit, scene: THREE.Scene): Sky {
   const light: Light = {
     sunDir: uniforms.uSunDir.value, sunColor: uniforms.uSunColor.value, glitter: 1,
     keyDir: new THREE.Vector3(), keyColor: new THREE.Color(), haze: fog.color,
-    deep: new THREE.Color(), shallow: new THREE.Color(), horizon: uniforms.uHorizon.value, zenith: uniforms.uZenith.value, night: 0,
+    deep: new THREE.Color(), shallow: new THREE.Color(), horizon: uniforms.uHorizon.value, zenith: uniforms.uZenith.value, night: 0, thick: CLEAR, rain: 0,
   };
 
   const read = (hour: number): void => {
@@ -152,8 +168,8 @@ export function buildSky(kit: Kit, scene: THREE.Scene): Sky {
     light.night = smooth(SUNSET - 20, NIGHTFALL, hour);
     uniforms.uNight.value = light.night;
     // The sun crosses the mouth of the bay and sets there; the moon comes up behind the town.
-    const sunHigh = mix(0.31, -0.015, clamp(hour / SUNSET, 0, 1)) - Math.max(0, hour - SUNSET) * 0.004;
-    const sunTurn = Math.PI + mix(0.34, 0.02, clamp(hour / SUNSET, 0, 1.4));
+    const sunHigh = mix(0.31, -0.015, clamp(hour / SUNSET, -0.5, 1)) - Math.max(0, hour - SUNSET) * 0.004;
+    const sunTurn = Math.PI + mix(0.34, 0.02, clamp(hour / SUNSET, -0.5, 1.4));
     uniforms.uSunDir.value.set(Math.cos(sunTurn) * Math.cos(sunHigh), Math.sin(sunHigh), Math.sin(sunTurn) * Math.cos(sunHigh)).normalize();
     uniforms.uSunColor.value.copy(light.keyColor);
     const moonHigh = 0.1 + clamp((hour - 135) / 195, 0, 1) * 0.62;
@@ -176,7 +192,7 @@ export function buildSky(kit: Kit, scene: THREE.Scene): Sky {
   inside.add(new THREE.Mesh(dome.geometry, material));
   const generator = new THREE.PMREMGenerator(kit.renderer);
   uniforms.uDisc.value = 0;
-  for (const at of [0, 80, 118, 145, 175, 240]) {
+  for (const at of [-50, 0, 80, 118, 145, 175, 240]) {
     read(at);
     caught.push({ at, texture: generator.fromScene(inside, 0.04, 1, 2000).texture });
   }
@@ -187,8 +203,19 @@ export function buildSky(kit: Kit, scene: THREE.Scene): Sky {
   return {
     light,
     noise,
-    set(hour, x, z, time, flash) {
+    set(hour, x, z, time, flash, weather) {
       read(hour);
+      // Cloud takes the edge off the sun; rain and mist thicken the air.
+      uniforms.uCover.value = weather.cloud;
+      uniforms.uBow.value = weather.bow;
+      key.intensity *= 1 - weather.cloud * 0.62;
+      light.glitter *= 1 - weather.cloud * 0.85;
+      light.rain = weather.rain;
+      light.thick = CLEAR + weather.mist * 0.0034 + weather.rain * 0.0016;
+      fog.density = light.thick;
+      GREY.setRGB(0.33, 0.38, 0.42).multiplyScalar(0.5 + fog.color.g * 0.9);
+      fog.color.lerp(GREY, weather.cloud * 0.45);
+      uniforms.uHorizon.value.lerp(GREY, weather.cloud * 0.35);
       uniforms.uTime.value = time;
       dome.position.set(x, 0, z);
       let nearest = caught[0];

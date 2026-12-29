@@ -23,7 +23,7 @@ export function glowMaterial(params: THREE.MeshStandardMaterialParameters): THRE
   return material;
 }
 
-function paint(g: THREE.BufferGeometry, colour: number, paper: number): THREE.BufferGeometry {
+export function paint(g: THREE.BufferGeometry, colour: number, paper: number): THREE.BufferGeometry {
   const flat = g.index ? g.toNonIndexed() : g;
   const count = flat.attributes.position.count;
   const c = new THREE.Color(colour);

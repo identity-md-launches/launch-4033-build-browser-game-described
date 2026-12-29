@@ -13,6 +13,8 @@ export class Person {
   private other = new THREE.Group();
   private body = new THREE.Group();
   private lifted = 0;
+  private brolly = new THREE.Group();
+  private sheltered = 0;
 
   constructor(materials: Materials, looks: Looks, seed: number) {
     const skin = SKIN[seed % SKIN.length];
@@ -43,8 +45,25 @@ export class Person {
       arm.position.set(side * 0.2, 1.08, 0);
       this.body.add(arm);
     }
+    // An umbrella, for the shower.
+    const cover = new Builder();
+    cover.add('cloth', new THREE.ConeGeometry(0.78, 0.34, 9, 1, true), looks.hatKind === 'straw' ? 0xb5503c : looks.hat, place(0, 0.95, 0));
+    cover.add('cloth', new THREE.CylinderGeometry(0.02, 0.02, 1.15, 5), 0x3a2a20, place(0, 0.5, 0));
+    cover.build(materials, this.brolly);
+    this.brolly.position.set(-0.24, 1.02, 0.14);
+    this.brolly.visible = false;
+    this.body.add(this.brolly);
     this.group.add(this.body);
     this.group.scale.setScalar(looks.size);
+  }
+
+  /** Puts the umbrella up or down. */
+  shelter(dt: number, wet: boolean): void {
+    this.sheltered += ((wet ? 1 : 0) - this.sheltered) * Math.min(1, dt * 4);
+    this.brolly.visible = this.sheltered > 0.03;
+    if (!this.brolly.visible) return;
+    this.brolly.scale.set(this.sheltered, 1, this.sheltered);
+    this.other.rotation.set(-1.5 * this.sheltered, 0, -0.1);
   }
 
   /** waving lifts an arm; pace swings both as the figure walks; seated folds it down a little. */
