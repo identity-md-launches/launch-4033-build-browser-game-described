@@ -33,16 +33,28 @@ void main() {
 
 export function createPicture(kit: Kit, scene: THREE.Scene, camera: THREE.PerspectiveCamera, water: Water): (renderer: THREE.WebGLRenderer) => void {
   let composer: EffectComposer | null = null;
+  /** The pixel ratio the composer took from the renderer when it was made, and multiplies every size by. */
+  let ratio = 1;
   let madeFor = '';
   let sizedTo = '';
   const size = new THREE.Vector2();
+  /** What to ask of the composer to be given exactly this many pixels, and not a hair fewer. */
+  const asked = (pixels: number): number => { const n = pixels / ratio; return n * ratio < pixels ? n * (1 + Number.EPSILON) : n; };
+  /** The composer lets go of its own two pictures and leaves those of its passes. */
+  const letGo = (): void => {
+    if (!composer) return;
+    for (const pass of composer.passes) pass.dispose();
+    composer.dispose();
+    composer = null;
+  };
   return (renderer) => {
     water.mirror(renderer, camera);
-    if (kit.quality === 'low') { renderer.render(scene, camera); return; }
+    if (kit.quality === 'low') { letGo(); renderer.render(scene, camera); return; }
     renderer.getDrawingBufferSize(size);
     if (!composer || madeFor !== kit.quality) {
-      composer?.dispose();
+      letGo();
       madeFor = kit.quality;
+      ratio = renderer.getPixelRatio();
       sizedTo = '';
       composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: kit.quality === 'high' ? 4 : 0 }));
       composer.addPass(new RenderPass(scene, camera));
@@ -51,7 +63,7 @@ export function createPicture(kit: Kit, scene: THREE.Scene, camera: THREE.Perspe
       composer.addPass(new OutputPass());
     }
     const now = `${size.x}x${size.y}`;
-    if (now !== sizedTo) { sizedTo = now; composer.setSize(size.x, size.y); }
+    if (now !== sizedTo) { sizedTo = now; composer.setSize(asked(size.x), asked(size.y)); }
     composer.render();
   };
 }

@@ -46,6 +46,8 @@ const UP = new THREE.Vector3(0, 1, 0);
 
 export class Passengers {
   readonly riders: Rider[];
+  /** Who is waiting beside the ferry when the day begins. */
+  first: Rider | null = null;
   private next = 0;
   private wait = 0;
   private lastTo = -1;
@@ -69,7 +71,9 @@ export class Passengers {
     this.wait = 14;
     this.gap = 0;
     // The first is already on the Ferry Steps, bound for the market.
-    this.bring(0, 1, true);
+    // They have been there a while, and step over almost at once.
+    this.first = this.bring(0, 1, true);
+    if (this.first) this.first.t = 0.8;
   }
 
   /** The bell: someone sets out at once for a jetty where nobody is waiting. Returns whether anyone does. */

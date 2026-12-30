@@ -425,6 +425,7 @@ function setup(kit: Kit): Game {
       }
     }
     if (harbour.beacon.blinking) hint('The keeper is listening, but you are too far off. Go closer to the lighthouse.');
+    else if (harbour.beacon.lit && !keeperHeard && toKeeper() <= LIGHTHOUSE.hears) hint('The great lamp is already lit. The keeper waves down to you all the same.');
   };
 
   const swingNet = (): void => {
@@ -527,9 +528,12 @@ function setup(kit: Kit): Game {
     const before = lit;
     if (day > 262) lightStalls(false);
     JETTIES.forEach((_j, i) => { if (day > 268 + i * 8) lightJetty(i, false); });
-    if (day > 296 && !harbour.beacon.lit) lightLamp(false);
     harbour.buoyAt.forEach((p, i) => { if (day > 304 + i * 5) lightUp(GROUP.buoys + i, p.x, p.y, p.z, false); });
-    if (lit > before && !toldNeighbours) { toldNeighbours = true; news('Along the shore, neighbours are lighting the lanterns you have not reached.', 5); }
+    if (day > DAY.keeperEnds && !harbour.beacon.lit) {
+      lightLamp(false);
+      aims.close('keeper', 'lamp lit');
+      news('The keeper has lit the great lamp alone tonight. It shines for you all the same.', 5);
+    } else if (lit > before && !toldNeighbours) { toldNeighbours = true; news('Along the shore, neighbours are lighting the lanterns you have not reached.', 5); }
   };
 
   const finish = (): void => {
@@ -561,7 +565,10 @@ function setup(kit: Kit): Game {
   /** Puts up the pins and returns the objective. The first thing found is the main one. */
   const guide = (): string => {
     pins.length = 0;
-    if (ending >= 0) return 'The last lantern is lit';
+    if (ending >= 0) {
+      if (kit.reducedMotion) pins.push({ x: harbour.lastAt.x, y: harbour.lastAt.y + 1.6, z: harbour.lastAt.z, label: 'Last lantern', kind: 'lantern', main: true });
+      return 'The last lantern is lit';
+    }
     let goal = '';
     const add = (x: number, y: number, z: number, kind: PinKind, label: string, text: string): void => {
       const main = goal === '';
@@ -583,6 +590,8 @@ function setup(kit: Kit): Game {
         // Everything else can wait: only the way for whoever is aboard stays up.
         for (const r of passengers.aboard) atThe(r.to, 'land', JETTIES[r.to].name, '');
         for (const p of pins) p.main = false;
+        // With reduced motion the view does not turn by itself, so the way to look stays marked.
+        if (kit.reducedMotion) pins.push({ x: BARGE.x, y: 16, z: BARGE.z, label: 'Fireworks', kind: 'watch', main: true });
         return 'Drift and watch the fireworks';
       }
       add(MIDDLE.x, 2.4, MIDDLE.z, 'watch', 'Middle of the bay', 'Watch the fireworks from the middle of the bay');
@@ -597,7 +606,7 @@ function setup(kit: Kit): Game {
     if (crateIs === 'aboard' || crateIs === 'loading') atThe(TEAHOUSE, 'crate', 'Teahouse', 'Take the oranges to the Teahouse');
     if (!goal && lilies.planted === 0 && candles > 0) podPins('Net a lily pod for your candle');
     if (crateIs === 'waiting') atThe(MARKET, 'crate', 'Oranges', 'Collect the oranges at Market Quay');
-    for (const r of passengers.waiting) atThe(r.from, 'wave', JETTIES[r.from].name, `${r.trait.name} is waving at ${JETTIES[r.from].called}`);
+    for (const r of passengers.waiting) atThe(r.from, 'wave', JETTIES[r.from].name, r.where === 'waiting' && r.from === moored && passengers.hasBusiness(moored) ? `${r.trait.name} is coming aboard` : `${r.trait.name} is waving at ${JETTIES[r.from].called}`);
     if (!goal && pods > 0 && candles > 0) goal = 'Plant a lily light near a jetty';
     podPins(goal === '' ? 'Net a drifting lily pod' : '');
     // The nearest unlit buoy, once it is close enough to be worth a detour.
@@ -627,7 +636,9 @@ function setup(kit: Kit): Game {
     };
     const pod = lilies.nearest(ferry.x, ferry.z);
     if (ending < 0) {
-      if (day < 40 && distance < 6 && !passengers.crossing && moored === STEPS) ask('Drag on the left to row', 'Row out and steer', 'W A S D', 'Left stick');
+      const first = day < 40 && distance < 6 ? passengers.first : null;
+      if (first && first.where !== 'aboard' && moored === STEPS) prompt = `Wait for ${first.trait.name} to step aboard`;
+      else if (first && first.where === 'aboard') ask(`Drag on the left to row to ${JETTIES[first.to].called}`, `Row to ${JETTIES[first.to].called}`, 'W A S D', 'Left stick');
       else if (near >= 0 && moored < 0 && !ferry.berth) ask(`Tap Moor for ${JETTIES[near].called}`, `Moor at ${JETTIES[near].called}`, 'E', 'X');
       else if (harbour.beacon.blinking && toKeeper() < LIGHTHOUSE.hears) ask('Tap Bell for the keeper', 'Ring the bell for the keeper', 'Space', 'A');
       else if (moored === STEPS && day >= DAY.last) ask('Tap Moor to light the last lantern', 'Light the last lantern', 'E', 'X');
@@ -661,7 +672,14 @@ function setup(kit: Kit): Game {
     const nudge = ferry.steer(dt, input.move.y, input.move.x);
     distance += Math.hypot(ferry.x - beforeX, ferry.z - beforeZ);
     bumped -= dt;
-    if (nudge > 0.03 && bumped <= 0) { bumped = 1.4; sound.play('bump'); }
+    if (nudge > 0.03 && bumped <= 0) {
+      // Felt in the water and the light as well as heard: a lit ring from where the hull touched, and the lantern jolts.
+      bumped = 1.4;
+      sound.play('bump', panOf(ferry.touched.x, ferry.touched.z));
+      water.ripple(ferry.touched.x, ferry.touched.z, 0.75);
+      splash(ferry.touched.x, ferry.touched.z, 9);
+      bellGlow = Math.max(bellGlow, 0.35);
+    }
 
     // A slow tide keeps an idle ferry off the shore and in the bay.
     const out = Math.hypot(ferry.x, ferry.z);
@@ -703,7 +721,8 @@ function setup(kit: Kit): Game {
     camPitch = clamp(camPitch - lookY, -0.24, 1.05);
     const underWay = Math.abs(ferry.speed) > 1.2 && !ferry.berth;
     let lift = 0;
-    if (ending >= 0 && sinceLook > 0.8) {
+    // With reduced motion the view stays where the player put it: only rowing brings it round behind the ferry.
+    if (ending >= 0 && sinceLook > 0.8 && !kit.reducedMotion) {
       // Turn home for the last lantern.
       const home = JETTIES[STEPS];
       const settle = 1 - Math.exp(-dt * 1.1);
@@ -713,7 +732,7 @@ function setup(kit: Kit): Game {
       const settle = 1 - Math.exp(-dt * (kit.reducedMotion ? 0.7 : 1.15));
       camYaw += turnTo(ferry.heading, camYaw) * settle;
       camPitch += (0.24 - camPitch) * settle * 0.7;
-    } else if (sinceLook > 2.2 && day >= DAY.show && day < DAY.showEnds + 3 && inMiddle(6)) {
+    } else if (sinceLook > 2.2 && day >= DAY.show && day < DAY.showEnds + 3 && inMiddle(6) && !kit.reducedMotion) {
       // Drifting in the middle of the bay, the view turns to the fireworks by itself.
       const settle = 1 - Math.exp(-dt * 0.8);
       camYaw += turnTo(Math.atan2(BARGE.x - ferry.x, BARGE.z - ferry.z), camYaw) * settle;
@@ -800,7 +819,7 @@ function setup(kit: Kit): Game {
       if (day > DAY.keeper && !toldKeeper) {
         toldKeeper = true;
         harbour.beacon.blinking = true;
-        news('The lighthouse keeper is blinking the lamp. Ring your bell when you are close.', 5);
+        news('The lighthouse keeper is blinking the lamp. Ring your bell close by, any time until the fireworks are over.', 5.6);
       }
       neighbours();
 
@@ -819,6 +838,9 @@ function setup(kit: Kit): Game {
         if (watched < 25 && Math.floor(watched) > before) score += 5;
         reach('watch', watched);
       }
+      if (day > DAY.showEnds + 2.5) aims.close('watch', 'over');
+      // No one else sets out this late, so once the last of them is across there is nobody left to carry.
+      if (day > DAY.lastBoarding && passengers.aboard.length + passengers.waiting.length === 0) aims.close('carry', 'all home');
 
       // Sky lanterns: a few from the town, and one from everyone the ferry carried.
       if (day > DAY.farewell) {
@@ -859,14 +881,17 @@ function setup(kit: Kit): Game {
       animate(dt);
       passengers.update(dt, clock, ferry, -1, { more: false, near: -1, rain: weather.rain, lights: lilies.seen });
       const pace = kit.reducedMotion ? 0 : 1;
-      if (over) {
+      if (over && kit.reducedMotion) {
+        // The view stays as it was left.
+      } else if (over) {
         // From the water, looking home at the lit steps.
         const home = JETTIES[STEPS];
         const to = Math.atan2(home.x - ferry.x, home.z - ferry.z) + Math.sin(clock * 0.09) * 0.45 * pace;
         camYaw += turnTo(to, camYaw) * (1 - Math.exp(-dt * 0.4));
       } else camYaw += dt * 0.035 * pace;
-      camPitch += (0.17 - camPitch) * Math.min(1, dt * 0.5);
-      placeCamera(dt, false, wide + 5, menuLift, menuRoom);
+      if (pace > 0) camPitch += (0.17 - camPitch) * Math.min(1, dt * 0.5);
+      // Behind a menu the camera stands further back. It glides there, or with reduced motion is simply there.
+      placeCamera(dt, kit.reducedMotion, wide + 5, menuLift, menuRoom);
       hear(dt, 0);
     },
     snapshot() {

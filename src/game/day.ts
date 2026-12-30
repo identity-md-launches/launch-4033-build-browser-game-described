@@ -13,6 +13,8 @@ export const DAY = {
   lastBoarding: 286,
   show: 300,
   showEnds: 342,
+  /** The keeper waits for the bell until after the fireworks, then lights the great lamp alone. */
+  keeperEnds: 356,
   /** The sky lanterns go up, one for everyone the player carried. */
   farewell: 345,
   /** From here the player may light the last lantern. */

@@ -14,11 +14,13 @@ export interface Aim {
   /** True when the count is in seconds. */
   readonly timed: boolean;
   have: number;
+  /** Set once it can no longer be met today: a few words on how that went. */
+  closed: string;
   /** Seconds since it last moved on, for the glow on the list. */
   since: number;
 }
 
-const aim = (id: AimId, label: string, done: string, glyph: PinKind, need: number, timed = false): Aim => ({ id, label, done, glyph, need, timed, have: 0, since: 99 });
+const aim = (id: AimId, label: string, done: string, glyph: PinKind, need: number, timed = false): Aim => ({ id, label, done, glyph, need, timed, have: 0, closed: '', since: 99 });
 
 export class Aims {
   readonly list: Aim[] = [
@@ -31,9 +33,15 @@ export class Aims {
 
   get met(): number { return this.list.filter((a) => a.have >= a.need).length; }
 
-  reset(): void { for (const a of this.list) { a.have = 0; a.since = 99; } }
+  reset(): void { for (const a of this.list) { a.have = 0; a.closed = ''; a.since = 99; } }
 
   update(dt: number): void { for (const a of this.list) a.since += dt; }
+
+  /** The moment for this one has passed. Says so on the list, unless it was met. */
+  close(id: AimId, how: string): void {
+    const a = this.list.find((one) => one.id === id);
+    if (a && a.have < a.need) a.closed = how;
+  }
 
   /** Moves an aim on. Returns the aim when this step met it, or null. */
   reach(id: AimId, have: number): Aim | null {

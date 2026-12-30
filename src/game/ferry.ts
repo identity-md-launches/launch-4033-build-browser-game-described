@@ -79,6 +79,8 @@ export const TOP_SPEED = 8.4;
 export class Ferry {
   readonly group = new THREE.Group();
   readonly lampAt = new THREE.Vector3();
+  /** Where the hull last met a bank, a jetty or a buoy. */
+  readonly touched = new THREE.Vector3();
   x = 0;
   z = 0;
   heading = 0;
@@ -279,6 +281,7 @@ export class Ferry {
     this.x += Math.sin(this.heading) * this.speed * dt;
     this.z += Math.cos(this.heading) * this.speed * dt;
     let nudged = 0;
+    let hardest = 0;
     for (const end of [1.7, -1.7]) {
       const p = { x: this.x + Math.sin(this.heading) * end, z: this.z + Math.cos(this.heading) * end };
       const px = p.x;
@@ -288,6 +291,9 @@ export class Ferry {
         this.x += p.x - px;
         this.z += p.z - pz;
         nudged = Math.max(nudged, moved);
+        // Where the planks touched: on the far side of the hull from the way it was pushed.
+        const push = Math.hypot(p.x - px, p.z - pz);
+        if (push > hardest) { hardest = push; this.touched.set(px - ((p.x - px) / push) * FERRY_RADIUS, 0, pz - ((p.z - pz) / push) * FERRY_RADIUS); }
       }
     }
     if (nudged > 0) this.speed *= Math.exp(-dt * 3.5);

@@ -14,7 +14,7 @@ attention uses the lantern colour; nothing else does.
 Two layers have different owners:
 
 - **The game** (`src/game`): the 3D world, the pins and prompt drawn over it, the wording, and three
-  theme colours (`src/game/index.ts:914`).
+  theme colours (`src/game/index.ts:939`).
 - **The kit** (`src/platform`, not changed): title, pause, settings, controls and end screens, the
   objective line, meters, counters, notices and touch buttons.
 
@@ -68,7 +68,7 @@ the hour of light and holds every event of the day.
 | 63 | 5:10 pm | The light turns gold | `#4d86bd` | `#f2d3a4` |
 | 104 to 158 | 5:40 to 6:20 pm | A light shower: umbrellas, rings on the water, more pods | clouded | clouded |
 | 148 to 208 | 6:10 to 6:55 pm | A rainbow over the town | `#47699f` | `#f5ae72` |
-| 190 | 6:40 pm | Sunset; town lanterns light; the keeper starts blinking at 198 | `#35427c` | `#e58468` |
+| 190 | 6:40 pm | Sunset; town lanterns light; the keeper blinks from 198 and waits for the bell until 356 | `#35427c` | `#e58468` |
 | 212 to 306 | 6:55 to 8:00 pm | Mist, fireflies, ducks to the reeds, sails gone | `#1d2a5e` | `#7f638f` |
 | 300 to 342 | 8:00 to 8:25 pm | Fireworks | `#0b1538` | `#2d3d6c` |
 | 345 | 8:30 pm | Sky lanterns, one for everyone carried and four from the town | | |
@@ -104,7 +104,7 @@ Lantern paper: `#ffa24a`, `#ff7a3a`, `#ffc873`, `#f2543a`, `#ffb15c`, `#f98f7d`.
 | Meter and counter label | System sans (kit) | 11px wide, 9px on phones |
 | Prompt | System sans (game) | 15px, 600 |
 | Pin label, aim counts, aims heading | System sans (game) | 13px, 600 |
-| Aim names | System sans (game) | 13px, 400 |
+| Aim names, at every size of view | System sans (game) | 13px, 400 |
 
 Copy is plain and unhurried. Buttons and actions are one verb or noun: Play, Bell, Moor. Places keep
 one name everywhere: Ferry Steps, Market Quay, Teahouse, Boatyard. No line tells the player off.
@@ -119,8 +119,8 @@ another moves by 34px or is left out; its label is dropped before it overlaps an
 | Layout | When | What changes |
 | --- | --- | --- |
 | Wide | Default | Aims as a list with words under the objective. Counters bottom right, notices centred, field of view 50 |
-| Upright phone | Portrait, 600px or narrower | Aims as a strip of marks and counts; the one that just moved on is spelled out for 4 seconds. Counters under the meter, touch buttons bottom right, field of view 62, camera further back |
-| Short | Landscape, 500px or shorter | Aims as the strip. Smaller counters, panel in two columns where needed |
+| Upright phone | Portrait, 600px or narrower | The same marks, names and counts, wrapped to the width: three or four lines at 390px. Counters under the meter, touch buttons bottom right, field of view 62, camera further back |
+| Short | Landscape, 500px or shorter | Aims wrapped the same way, two lines at 844px. Smaller counters, panel in two columns where needed |
 
 The title and end screens leave the boat visible: beside the panel on wide views, below it on an upright
 phone. While the ferry drifts in the middle of the bay during the fireworks, pins and prompts stand down.
@@ -152,12 +152,14 @@ All of it is made in `src/game/audio.ts` and passes one limiter into the kit's o
 
 Swell under everything afloat; wind in trees, reeds, awnings and lanterns; people walk, wave, sit and put
 up umbrellas; gulls, ducks and passing sails. Reduced motion steadies the ferry, slows the wind and
-smoke, thins the rain and removes the light of the fireworks on the land.
+smoke, thins the rain and removes the light of the fireworks on the land. With it on, the view never turns or
+tilts by itself for the fireworks, the last lantern or the end screen: a pin marks the way to look instead.
+Only rowing still brings the view round behind the ferry.
 
 ## Shapes
 
 - Prompt: a 38px pill (radius 19). Pin label and key chip: 24px pills (radius 12).
-- Aims: a list panel 238px wide with radius 12, or a 28px pill (radius 14).
+- Aims: a panel of radius 12, 238px wide with 23px rows, or on a phone as wide as its words with 21px lines.
 - Pin: a 28px circle with a 1.25px ring, or 2.5px for the current goal.
 - World: rounded lanterns, soft hills, a hull with a steady curve; roofs and jetties give the straight
   lines.
@@ -166,17 +168,17 @@ smoke, thins the rain and removes the light of the fireworks on the land.
 
 | Component | Source | Behaviour |
 | --- | --- | --- |
-| Small aims | `src/game/aims.ts`, `src/game/overlay.ts` | Always on screen. A row glows for 3 seconds when it moves on and gets a tick when met. Nothing marks one as missed |
+| Small aims | `src/game/aims.ts`, `src/game/overlay.ts` | Always on screen. A row glows for 3 seconds when it moves on and gets a tick when met. One whose moment has passed says how it went ("lamp lit", "over", "all home"), without a cross or a warning colour |
 | Pin | `src/game/overlay.ts` | Marks a waiting passenger, destination, crate, lighthouse, lantern, lily pod or the watching place. One main pin at a time |
 | Pin label | `src/game/overlay.ts` | Shown for the main pin and for pins within 75 m |
-| Prompt | `src/game/overlay.ts` | One line above the HUD, with the key on a chip for keyboard and controller |
+| Prompt | `src/game/overlay.ts` | One line above the HUD. The first says to wait for the passenger, the next where to row (`src/game/index.ts:639`), with the key on a chip for keyboard and controller |
 | Objective | Kit | The next useful thing, never a deadline |
 | Evening meter | Kit | How far the day has gone. It only rises |
 | Counters | Kit | Time of day, lanterns lit of 15, pods and candles aboard |
 | Notice | Kit | Three can wait. News of the day goes ahead of talk, and an answer to something just done goes first (`src/game/index.ts:152`, `:204`) |
 | Touch buttons | Kit | Net, Plant, Bell and Moor, at least 76 by 56px (72 by 46px in the short layout) |
 | Lily light | `src/game/lilies.ts` | Bud, then leaves, then open flower over 22 seconds, half that in rain. Moves aside for the ferry |
-| Water ring | `src/game/water.ts` | `ripple(x, z, strength)`: 0.3 for a splash, 1 for the bell, which also carries light |
+| Water ring | `src/game/water.ts` | `ripple(x, z, strength)`: 0.3 for a splash, 1 for the bell, which also carries light. A bump sends a lit one of 0.75 from where the hull touched, with a jolt of the lantern (`src/game/index.ts:675`) |
 | Lantern group | `src/game/lanterns.ts` | Lights one lantern after another along its string |
 
 Controls: move with W A S D or the arrow keys, the left stick or the touch stick. Look with the mouse, I J K L, the
@@ -201,7 +203,40 @@ sharper shadows.
 
 ## Validation record
 
-Stage 3. Everything ran in headless Chromium with software WebGL against a production build, served from
+### Revision after independent review
+
+Eight findings were checked against the source; all were fixed. Same method as below: headless Chromium,
+software WebGL, a harness that steps the game's clock. The checks used a test build of this source that
+exposes a few values and can skip drawing. "Before" is the source as reviewed.
+
+| Finding | Before | After |
+| --- | --- | --- |
+| Aim names missing on phones | At 390 by 844: `0/5`, `0/4`, `0/15`, no names | All five names with their progress, seen at 390 by 844 and 844 by 390 (`src/game/overlay.ts:165`) |
+| Reduce motion, fireworks | Yaw -6.922 to -7.892 in 8 s with no input | Yaw and pitch unchanged after 6 s; a Fireworks pin (`src/game/index.ts:735`) |
+| Reduce motion, last lantern | Yaw -3.622 to -4.931 in about 4 s | Unchanged to the end screen; a Last lantern pin (`src/game/index.ts:725`) |
+| No light on a collision | Bump sound only | Sound, lit ring, spray and lantern jolt in one step; ring seen by day and by night |
+| Targets four times too large, DPR 2 | Canvas 780 by 1688, targets 1560 by 3376 | Both targets 780 by 1688 (`src/game/picture.ts:42`) |
+| Textures kept on a quality change | 62, 73, 84, 95, and no drop on Low | 51 on Medium and High each time, 38 on Low (`src/game/picture.ts:44`) |
+| First prompt sent the player off alone | "Row out and steer" with nobody aboard | "Wait for Ines to step aboard", then "Row to Market Quay". Rowing from 2 s in, she is aboard |
+| Keeper errand closed in silence at 296 s | Not told, aim left open | Open until 356 s and said so at 198 s. Then a notice, "lamp lit" on the list, and an answer to a late bell |
+
+| Check on the final source | Result |
+| --- | --- |
+| `npx tsc --noEmit` | Pass |
+| `npm run build` | Pass. Source check clean, 25 files. Script 892 kB (254 kB gzip) |
+| Idle day, touch, 390 by 844, Reduce motion on | Ended won at 436 s, no console errors, three requests, all for its own files |
+| `taste.mjs` on the export, WebGL drawing off and frames slowed | All pass but one: the border and shadow on the kit's title panel, outside `src/game` |
+
+Better Interface, on what changed: accessibility (names beside marks, reduced motion), layout (nothing overlaps or
+is cut off in the views above, seen in screenshots), writing (new prompts and notices), typography and colors (no
+new sizes or colours). No finding left open in `src/game`.
+
+Not done in this revision: the whole days played by a script and the 36 action checks below were not run again, and
+only DPR 2 was measured for the target sizes. Frame rate on a real graphics card is still unmeasured.
+
+### Stage 3 as first accepted
+
+Everything ran in headless Chromium with software WebGL against a production build, served from
 a subpath. The harness steps the game's clock itself, so times are game time. For most screenshots it also
 baked the sky's reflections with fewer samples and started the clock near the hour wanted. The player in the day tests
 is a script that steers only by what the screen says: the objective, the pins and the prompts.
@@ -256,12 +291,12 @@ Screenshots viewed: title and end at 390 by 844; title at 1280 by 720 and 844 by
 
 | Severity | Finding | Change |
 | --- | --- | --- |
-| High | The kit's clock and counters were lost over bright lanterns and pale sky | A plate behind them, at least 5.7 to 1 for its text (`src/game/overlay.ts:107`) |
-| High | The first view hid the ferry behind the arch, worst on an upright phone | The day opens from astern: ferry, passenger and town in view (`src/game/index.ts:753`) |
+| High | The kit's clock and counters were lost over bright lanterns and pale sky | A plate behind them, at least 5.7 to 1 for its text (`src/game/overlay.ts:108`) |
+| High | The first view hid the ferry behind the arch, worst on an upright phone | The day opens from astern: ferry, passenger and town in view (`src/game/index.ts:772`) |
 | High | Loading baked seven copies of the sky for reflections | Three, without a needless blur. Loading in software fell from 49 s to 24 s with three; dropping the blur then took each one from 6.6 s to 4.6 s (`src/game/sky.ts:205`) |
 | Medium | Ringing the bell over and over washed the water white | The water takes only so much of it (`src/game/water.ts:83`) |
 | Medium | On an upright phone the menu covered the ferry, and bursts fell outside the view | The view is raised behind menus, and shells go up closer together |
-| Medium | Pins and prompts crowded the fireworks | They stand down while the ferry drifts in the middle (`src/game/index.ts:582`) |
+| Medium | Pins and prompts crowded the fireworks | They stand down while the ferry drifts in the middle (`src/game/index.ts:589`) |
 | Medium | Posts looked like bamboo, and rocks like brickwork | Grain along the timber, and a surface of their own for rocks |
 | Open, kit | Phone counter labels are 9px. The end screen needs a scroll at 960 by 540 | Outside `src/game` |
 | Open, platform | The root `index.html` has only the title "Game" | Head tags, favicon and share image are in the export only. The kit sets the title in play |

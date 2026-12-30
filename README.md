@@ -31,7 +31,7 @@ address for the share image should make `og:image` absolute once it has a name.
 | Plant a lily light | It grows and opens. People come down to the nearest jetty that can see it, up to 40 m off |
 | Take the oranges to the Teahouse | You get a pot of tea, and passengers then leave two candles |
 | Ring the bell | Someone sets out for a nearby jetty where nobody is waiting |
-| Ring it for the lighthouse keeper | The great lamp comes on, every pod in the bay shines, and the nearest two are pinned however far off |
+| Ring it for the lighthouse keeper, from 6:45 pm until the fireworks are over | The great lamp comes on, every pod in the bay shines, and the nearest two are pinned however far off |
 | Wait out the shower | More pods wash down from the hills, and lily lights grow faster |
 
 Small aims, all optional: carry five people, deliver the oranges, plant four lily lights, ring for the
@@ -49,8 +49,9 @@ keeper, watch 15 seconds of fireworks.
 ## Checked
 
 Results, method and what was not checked are in the validation record at the end of
-[DESIGN.md](DESIGN.md). In short: typecheck and build pass, 36 action checks pass across keyboard, touch
-and controller, and four whole days ran from start to summary, one on each input and one left idle. The
+[DESIGN.md](DESIGN.md). In short: typecheck and build pass on the final source, each review finding was
+measured or read before and checked after its fix, and an idle day ran from start to summary. The 36 action
+checks and the days played on each input ran on the version before this revision and were not repeated. The
 frame rate on a real graphics card was not measured, and the sound was measured but not heard.
 
 ---

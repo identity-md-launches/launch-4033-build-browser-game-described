@@ -101,7 +101,8 @@ function tick(ctx: CanvasRenderingContext2D, x: number, y: number): void {
   ctx.stroke();
 }
 
-const standing = (a: Aim): string => (a.need === 1 ? '' : `${a.have} / ${a.need}${a.timed ? ' s' : ''}`);
+/** How an aim stands: how far it has come, or how it went once its moment has passed. */
+const standing = (a: Aim): string => a.closed || (a.need === 1 ? '' : `${a.have} / ${a.need}${a.timed ? ' s' : ''}`);
 
 /** A dark plate behind the kit's own read-outs, whose words would be lost over a bright lantern or a white sky. */
 function drawPlates(ctx: CanvasRenderingContext2D, layout: HudLayout): void {
@@ -118,7 +119,7 @@ function drawPlates(ctx: CanvasRenderingContext2D, layout: HudLayout): void {
   if (counters) plate(counters.left - 12, counters.top - 6, counters.right + 10, counters.bottom + 6, 10);
 }
 
-/** The aims of the day. A list with words on a wide view; on a phone a strip of marks and counts, with the words of the one that just moved on. Returns how far down it reaches. */
+/** The aims of the day. A list on a wide view; on a phone the same words in as few lines as they fit. Returns how far down it reaches. */
 function drawAims(ctx: CanvasRenderingContext2D, layout: HudLayout, aims: readonly Aim[]): number {
   const { free } = layout;
   const wide = layout.shape === 'wide' && free.bottom - free.top > 250;
@@ -161,51 +162,54 @@ function drawAims(ctx: CanvasRenderingContext2D, layout: HudLayout, aims: readon
     taken.push({ l: left - 4, t: top - 4, r: left + w + 4, b: top + h + 4 });
     return free.top;
   }
-  // The marks. A count is dropped once its aim is met.
-  ctx.font = LABEL;
+  // On a phone the same marks, names and counts, set one after another and wrapped to the room there is.
   const room = free.right - left - 12;
-  const widths = aims.map((a) => 24 + (a.have >= a.need ? 14 : a.need === 1 ? 0 : ctx.measureText(standing(a).replace(' s', '').replace(/ /g, '')).width + 2));
-  const gap = Math.max(4, Math.min(14, (room - 16 - widths.reduce((n, v) => n + v, 0)) / aims.length));
-  const w = Math.min(room, widths.reduce((n, v) => n + v, 0) + gap * (aims.length - 1) + 16);
+  const widths = aims.map((a) => {
+    ctx.font = PLAIN;
+    const name = ctx.measureText(a.label).width;
+    ctx.font = LABEL;
+    return 20 + name + (a.have >= a.need ? 19 : standing(a) ? ctx.measureText(standing(a)).width + 7 : 0);
+  });
+  const at: Array<{ x: number; y: number }> = [];
+  let x = 0;
+  let y = 0;
+  let reaches = 0;
+  for (const w of widths) {
+    if (x > 0 && x + w > room - 18) { x = 0; y += 21; }
+    at.push({ x, y });
+    reaches = Math.max(reaches, x + w);
+    x += w + 13;
+  }
+  const w = reaches + 18;
+  const h = y + 29;
   ctx.fillStyle = PLATE;
   ctx.beginPath();
-  ctx.roundRect(left, top, w, 28, 14);
+  ctx.roundRect(left, top, w, h, 12);
   ctx.fill();
-  let x = left + 8;
   aims.forEach((a, i) => {
+    const ax = left + 8 + at[i].x;
+    const ay = top + 14.5 + at[i].y;
     const fresh = Math.max(0, 1 - a.since / 3);
     if (fresh > 0) {
       ctx.globalAlpha = fresh * 0.4;
       ctx.fillStyle = ACCENT;
       ctx.beginPath();
-      ctx.roundRect(x - 3, top + 3, widths[i] + 4, 22, 11);
+      ctx.roundRect(ax - 4, ay - 10.5, widths[i] + 8, 21, 8);
       ctx.fill();
       ctx.globalAlpha = 1;
     }
-    glyph(ctx, a.glyph, x + 9, top + 14);
-    ctx.font = LABEL;
+    glyph(ctx, a.glyph, ax + 8, ay - 0.5);
+    ctx.fillStyle = INK;
     ctx.textAlign = 'left';
-    ctx.fillStyle = INK;
-    if (a.have >= a.need) tick(ctx, x + 27, top + 14);
-    else if (a.need > 1) ctx.fillText(`${a.have}/${a.need}`, x + 22, top + 14.5);
-    x += widths[i] + gap;
+    ctx.font = PLAIN;
+    ctx.fillText(a.label, ax + 20, ay);
+    ctx.textAlign = 'right';
+    ctx.font = LABEL;
+    if (a.have >= a.need) tick(ctx, ax + widths[i] - 6, ay - 0.5);
+    else ctx.fillText(standing(a), ax + widths[i], ay);
   });
-  taken.push({ l: left - 4, t: top - 4, r: left + w + 4, b: top + 32 });
-  const latest = aims.reduce((best, a) => (a.since < best.since ? a : best));
-  if (latest.since < 4) {
-    const words = `${latest.label}${latest.have >= latest.need ? ': done' : `: ${latest.have} of ${latest.need}${latest.timed ? ' s' : ''}`}`;
-    const lw = Math.min(room, ctx.measureText(words).width + 20);
-    ctx.globalAlpha = Math.min(1, (4 - latest.since) * 2);
-    ctx.fillStyle = BACK;
-    ctx.beginPath();
-    ctx.roundRect(left, top + 33, lw, 24, 12);
-    ctx.fill();
-    ctx.fillStyle = INK;
-    ctx.fillText(words, left + 10, top + 45.5, lw - 20);
-    ctx.globalAlpha = 1;
-    taken.push({ l: left - 4, t: top + 30, r: left + lw + 4, b: top + 60 });
-  }
-  return top + 26;
+  taken.push({ l: left - 4, t: top - 4, r: left + w + 4, b: top + h + 4 });
+  return top + h - 2;
 }
 
 export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera: THREE.PerspectiveCamera, pins: Pin[], prompt: string, key: string, aims: readonly Aim[]): void {
