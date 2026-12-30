@@ -132,11 +132,13 @@ export class Fireworks {
   readonly colour = new THREE.Color();
   private shells: Array<{ x: number; y: number; z: number; rise: number; top: number; kind: number }> = [];
 
-  constructor(private sparks: Sparks, private amount: number, private burstSound: (size: number) => void, private riseSound: () => void) {}
+  constructor(private sparks: Sparks, private amount: number, private burstSound: (size: number, x: number, z: number) => void, private riseSound: (x: number, z: number) => void) {}
 
-  launch(): void {
-    this.shells.push({ x: BARGE.x + (Math.random() - 0.5) * 8, y: 1, z: BARGE.z + (Math.random() - 0.5) * 66, rise: 27, top: 32 + Math.random() * 20, kind: Math.floor(Math.random() * SHOWS.length) });
-    this.riseSound();
+  /** spread is how far along the barge the shells go up, in metres. */
+  launch(spread: number): void {
+    this.shells.push({ x: BARGE.x + (Math.random() - 0.5) * 8, y: 1, z: BARGE.z + (Math.random() - 0.5) * spread, rise: 27, top: 32 + Math.random() * 20, kind: Math.floor(Math.random() * SHOWS.length) });
+    const s = this.shells[this.shells.length - 1];
+    this.riseSound(s.x, s.z);
   }
 
   clear(): void { this.shells = []; this.light = 0; }
@@ -175,7 +177,9 @@ export class Fireworks {
     }
     this.light = 1;
     this.colour.setRGB(r / 2.6, g / 2.6, b / 2.6);
-    this.burstSound(wide / 36);
+    // A white flash at the heart of it.
+    for (let i = 0; i < 5; i += 1) this.sparks.emit({ x, y, z, vx: 0, vy: 0, vz: 0, life: 0.22 + i * 0.05, size: 5 + i * 1.6, r: r + 0.6, g: g + 0.6, b: b + 0.6 });
+    this.burstSound(wide / 36, x, z);
   }
 }
 

@@ -49,8 +49,9 @@ keeper, watch 15 seconds of fireworks.
 ## Checked
 
 Results, method and what was not checked are in the validation record at the end of
-[DESIGN.md](DESIGN.md). In short: typecheck and build pass, 36 interaction checks pass across keyboard,
-touch and controller, and six whole days ran from start to summary on the final source.
+[DESIGN.md](DESIGN.md). In short: typecheck and build pass, 36 action checks pass across keyboard, touch
+and controller, and four whole days ran from start to summary, one on each input and one left idle. The
+frame rate on a real graphics card was not measured, and the sound was measured but not heard.
 
 ---
 

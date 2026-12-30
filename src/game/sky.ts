@@ -187,18 +187,25 @@ export function buildSky(kit: Kit, scene: THREE.Scene): Sky {
   };
 
   // What the harbour's surfaces reflect: the same sky, caught at a few hours before play starts.
-  const caught: Array<{ at: number; texture: THREE.Texture }> = [];
+  const caught: Array<{ at: number; bright: number; texture: THREE.Texture }> = [];
+  const brightness = (): number => { const h = uniforms.uHorizon.value; const z = uniforms.uZenith.value; return 0.05 + (h.r + h.g + h.b) * 0.6 + (z.r + z.g + z.b) * 0.4; };
   const inside = new THREE.Scene();
   inside.add(new THREE.Mesh(dome.geometry, material));
+  // After dark the shore is a ring of lanterns, and brass, wet decks and window glass pick it up.
+  const ring = new THREE.InstancedMesh(new THREE.SphereGeometry(26, 10, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.3, 0.8), fog: false }), 22);
+  for (let i = 0; i < 22; i += 1) { const a = -2.1 + i * 0.2; ring.setMatrixAt(i, new THREE.Matrix4().makeTranslation(Math.cos(a) * 700, 24 + (i % 4) * 22, Math.sin(a) * 700)); }
+  inside.add(ring);
   const generator = new THREE.PMREMGenerator(kit.renderer);
   uniforms.uDisc.value = 0;
-  for (const at of [-50, 0, 80, 118, 145, 175, 240]) {
+  // Three are enough, and each one costs a weak graphics card dearly: between them the strength follows the
+  // brightness of the sky, so only the hue steps, once under the cloud of the shower and once in the dusk.
+  for (const at of [20, 122, 236]) {
     read(at);
-    caught.push({ at, texture: generator.fromScene(inside, 0.04, 1, 2000).texture });
+    ring.visible = at > SUNSET;
+    caught.push({ at, bright: brightness(), texture: generator.fromScene(inside, 0, 1, 2000).texture });
   }
   generator.dispose();
   uniforms.uDisc.value = 1;
-  scene.environmentIntensity = 0.42;
 
   return {
     light,
@@ -221,6 +228,7 @@ export function buildSky(kit: Kit, scene: THREE.Scene): Sky {
       let nearest = caught[0];
       for (const one of caught) if (Math.abs(one.at - hour) < Math.abs(nearest.at - hour)) nearest = one;
       if (scene.environment !== nearest.texture) scene.environment = nearest.texture;
+      scene.environmentIntensity = 0.46 * clamp(brightness() / nearest.bright, 0.4, 1.8);
       air.color.add(flash);
       // Moved in steps of the shadow map's own grain, so edges do not crawl as the ferry moves.
       const step = 92 / mapSize * 8;

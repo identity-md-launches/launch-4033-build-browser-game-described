@@ -3,12 +3,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Kit } from '../platform/kit/types';
-import { clothSurface, leafSurface, plasterSurface, stoneSurface, tileSurface, woodSurface, type Surface } from './textures';
+import { clothSurface, leafSurface, plasterSurface, rockSurface, stoneSurface, tileSurface, woodSurface, type Surface } from './textures';
 
-export type Stuff = 'wood' | 'plaster' | 'tile' | 'stone' | 'leaf' | 'cloth' | 'brass';
+export type Stuff = 'wood' | 'plaster' | 'tile' | 'stone' | 'rock' | 'leaf' | 'cloth' | 'brass';
 
 /** How many metres one repeat of each surface covers. */
-const METRES: Record<Stuff, number> = { wood: 1.7, plaster: 4, tile: 2.6, stone: 3.2, leaf: 2.6, cloth: 0.7, brass: 1 };
+const METRES: Record<Stuff, number> = { wood: 1.7, plaster: 4, tile: 2.6, stone: 3.2, rock: 3.6, leaf: 2.6, cloth: 0.7, brass: 1 };
 
 export type Materials = Record<Stuff, THREE.MeshStandardMaterial>;
 
@@ -25,6 +25,32 @@ export function surfaceMaterial(params: THREE.MeshStandardMaterialParameters): T
   return material;
 }
 
+/** The one wind of the harbour: the time, shared by everything that leans with it. */
+export const wind = { uWind: { value: 0 } };
+
+/** Lets a surface lean with the wind above a height: not at all below low, the whole reach (in metres) from high up. */
+export function sway(material: THREE.MeshStandardMaterial, low: number, high: number, reach: number): THREE.MeshStandardMaterial {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uWind = wind.uWind;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uWind;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+  {
+    vec3 stood = vec3(modelMatrix * vec4(position, 1.0));
+    #ifdef USE_INSTANCING
+      stood = vec3(modelMatrix * instanceMatrix * vec4(position, 1.0));
+    #endif
+    float held = smoothstep(${low.toFixed(2)}, ${high.toFixed(2)}, position.y) * ${reach.toFixed(3)};
+    float gust = 0.6 + 0.4 * sin(uWind * 0.31 + stood.x * 0.03);
+    transformed.x += held * gust * (sin(uWind * 1.25 + stood.x * 0.35 + stood.z * 0.21) - 0.45);
+    transformed.z += held * gust * 0.6 * sin(uWind * 1.02 + stood.z * 0.4 + stood.x * 0.17);
+  }`);
+    shader.fragmentShader = steadyNormals(shader.fragmentShader);
+  };
+  material.customProgramCacheKey = () => `sway ${low} ${high} ${reach}`;
+  return material;
+}
+
 export function makeMaterials(kit: Kit): Materials {
   const made = (s: Surface, roughness: number, bumpScale: number, side: THREE.Side = THREE.FrontSide): THREE.MeshStandardMaterial =>
     surfaceMaterial({ map: s.map, bumpMap: s.bump, bumpScale, roughness, vertexColors: true, side });
@@ -36,8 +62,9 @@ export function makeMaterials(kit: Kit): Materials {
     plaster: made(plasterSurface(kit), 0.92, 1.2),
     tile: made(tileSurface(kit), 0.82, 4),
     stone: made(stoneSurface(kit), 0.95, 4),
-    leaf: made(leafSurface(kit), 0.9, 3),
-    cloth: made(clothSurface(kit), 0.96, 1.2, THREE.DoubleSide),
+    rock: made(rockSurface(kit), 0.93, 4),
+    leaf: sway(made(leafSurface(kit), 0.9, 3), 2.2, 9, 0.2),
+    cloth: sway(made(clothSurface(kit), 0.96, 1.2, THREE.DoubleSide), 2.3, 6, 0.09),
     brass,
   };
 }
@@ -58,6 +85,7 @@ export class Builder {
   /** Everything added is placed inside this frame: set it to a house's corner, then build the house. */
   readonly frame = new THREE.Matrix4();
   private bins = new Map<Stuff, THREE.BufferGeometry[]>();
+  private pieces = 0;
 
   add(stuff: Stuff, geometry: THREE.BufferGeometry, colour: number, where?: THREE.Matrix4): void {
     const g = geometry.index ? geometry.toNonIndexed() : geometry.clone();
@@ -70,6 +98,15 @@ export class Builder {
     tint.setHex(colour);
     const scale = where ? size.setFromMatrixScale(where) : size.set(1, 1, 1);
     const per = METRES[stuff];
+    // Timber is sawn along its length: the grain follows the longest side, and no two planks are cut from the same place.
+    g.computeBoundingBox();
+    const span = g.boundingBox ? g.boundingBox.getSize(at).multiply(scale) : at.set(1, 0, 0);
+    const wood = stuff === 'wood';
+    const tall = wood && span.y > span.x && span.y > span.z;
+    const deep = wood && !tall && span.z > span.x;
+    this.pieces += 1;
+    const cutU = wood ? (this.pieces * 0.381) % 1 : 0;
+    const cutV = wood ? ((this.pieces * 3) % 8) / 8 + 0.0625 : 0;
     for (let i = 0; i < count; i += 1) {
       const nx = Math.abs(normal.getX(i));
       const ny = Math.abs(normal.getY(i));
@@ -78,10 +115,11 @@ export class Builder {
       const y = position.getY(i) * scale.y;
       const z = position.getZ(i) * scale.z;
       // Laid on from whichever side the surface faces.
-      const u = ny > nx && ny > nz ? x : nx > nz ? z : x;
-      const v = ny > nx && ny > nz ? z : y;
-      uv[i * 2] = u / per;
-      uv[i * 2 + 1] = v / per;
+      const top = ny > nx && ny > nz;
+      const u = tall ? (top ? x : y) : top ? (deep ? z : x) : nx > nz ? z : x;
+      const v = tall ? (top ? z : nx > nz ? z : x) : top ? (deep ? x : z) : y;
+      uv[i * 2] = u / per + cutU;
+      uv[i * 2 + 1] = v / per + cutV;
       colours[i * 3] = tint.r;
       colours[i * 3 + 1] = tint.g;
       colours[i * 3 + 2] = tint.b;

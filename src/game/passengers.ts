@@ -82,6 +82,8 @@ export class Passengers {
 
   get aboard(): Rider[] { return this.riders.filter((r) => r.where === 'aboard' || r.where === 'boarding'); }
   get waiting(): Rider[] { return this.riders.filter((r) => r.where === 'waiting' || r.where === 'arriving'); }
+  /** Everyone walking on the planks just now. */
+  get walking(): Rider[] { return this.riders.filter((r) => r.where === 'arriving' || r.where === 'leaving'); }
   /** True while someone is stepping over the ferry's side. */
   get crossing(): boolean { return this.riders.some((r) => r.where === 'boarding' || r.where === 'landing'); }
 

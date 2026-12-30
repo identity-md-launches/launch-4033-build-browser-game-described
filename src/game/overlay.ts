@@ -14,7 +14,7 @@ const INK = '#f6ead2';
 const DARK = '#1a1626';
 const ACCENT = '#ffb35c';
 const BACK = 'rgba(16, 20, 38, 0.8)';
-const AIMS_BACK = 'rgba(16, 20, 38, 0.7)';
+const PLATE = 'rgba(16, 20, 38, 0.7)';
 const RING: Record<PinKind, string> = { land: ACCENT, wave: INK, crate: '#ff9a3c', bell: '#f0c25a', lantern: '#ff8f52', watch: '#b9c8ff', pod: '#c4e39a', lily: '#ffb9c0' };
 const FACE = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
 const LABEL = `600 13px ${FACE}`;
@@ -24,8 +24,10 @@ const PROMPT = `600 15px ${FACE}`;
 const seen = new THREE.Vector3();
 const taken: Array<{ l: number; t: number; r: number; b: number }> = [];
 
+/** Empties the view at the end of the day. Setting the size starts the canvas afresh, whatever drawing the browser still had waiting. */
 export function clearOverlay(canvas: HTMLCanvasElement): void {
-  canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+  const width = canvas.width;
+  canvas.width = width;
 }
 
 function glyph(ctx: CanvasRenderingContext2D, kind: PinKind, x: number, y: number): void {
@@ -101,18 +103,34 @@ function tick(ctx: CanvasRenderingContext2D, x: number, y: number): void {
 
 const standing = (a: Aim): string => (a.need === 1 ? '' : `${a.have} / ${a.need}${a.timed ? ' s' : ''}`);
 
+/** A dark plate behind the kit's own read-outs, whose words would be lost over a bright lantern or a white sky. */
+function drawPlates(ctx: CanvasRenderingContext2D, layout: HudLayout): void {
+  ctx.fillStyle = PLATE;
+  const plate = (l: number, t: number, r: number, b: number, round: number): void => { ctx.beginPath(); ctx.roundRect(l, t, r - l, b - t, round); ctx.fill(); };
+  const { objective, meters, counters } = layout;
+  if (objective) plate(objective.left - 8, objective.top - 6, objective.right + 12, objective.bottom + 6, 10);
+  if (layout.shape === 'upright') {
+    // The meter and the counters stand in one block at the foot of the view.
+    if (meters && counters) plate(0, meters.top - 8, layout.width, layout.height, 0);
+    return;
+  }
+  if (meters) plate(meters.left - 10, meters.top - 7, meters.right + 10, meters.bottom + 9, 10);
+  if (counters) plate(counters.left - 12, counters.top - 6, counters.right + 10, counters.bottom + 6, 10);
+}
+
 /** The aims of the day. A list with words on a wide view; on a phone a strip of marks and counts, with the words of the one that just moved on. Returns how far down it reaches. */
 function drawAims(ctx: CanvasRenderingContext2D, layout: HudLayout, aims: readonly Aim[]): number {
   const { free } = layout;
   const wide = layout.shape === 'wide' && free.bottom - free.top > 250;
-  const left = Math.max(free.left + (layout.shape === 'wide' ? 20 : 12), layout.objective?.left ?? 0);
-  const top = free.top + 8;
+  // In line with the plate behind the objective above it.
+  const left = Math.max(free.left + 6, (layout.objective?.left ?? 20) - 8);
+  const top = free.top + 14;
   ctx.textAlign = 'left';
   const met = aims.filter((a) => a.have >= a.need).length;
   if (wide) {
     const w = 238;
     const h = 38 + aims.length * 23;
-    ctx.fillStyle = AIMS_BACK;
+    ctx.fillStyle = PLATE;
     ctx.beginPath();
     ctx.roundRect(left, top, w, h, 12);
     ctx.fill();
@@ -149,7 +167,7 @@ function drawAims(ctx: CanvasRenderingContext2D, layout: HudLayout, aims: readon
   const widths = aims.map((a) => 24 + (a.have >= a.need ? 14 : a.need === 1 ? 0 : ctx.measureText(standing(a).replace(' s', '').replace(/ /g, '')).width + 2));
   const gap = Math.max(4, Math.min(14, (room - 16 - widths.reduce((n, v) => n + v, 0)) / aims.length));
   const w = Math.min(room, widths.reduce((n, v) => n + v, 0) + gap * (aims.length - 1) + 16);
-  ctx.fillStyle = AIMS_BACK;
+  ctx.fillStyle = PLATE;
   ctx.beginPath();
   ctx.roundRect(left, top, w, 28, 14);
   ctx.fill();
@@ -200,6 +218,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, camera
   const right = free.right - edge;
   taken.length = 0;
   ctx.textBaseline = 'middle';
+  drawPlates(ctx, layout);
   const top = drawAims(ctx, layout, aims) + 22;
   const bottom = free.bottom - 24;
   if (right - left < 60 || bottom - top < 30) return;

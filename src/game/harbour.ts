@@ -3,7 +3,7 @@
 // Built once, when the game starts.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
-import { Builder, lumpGeometry, type Materials, place, roofGeometry, surfaceMaterial } from './builder';
+import { Builder, lumpGeometry, type Materials, place, roofGeometry, steadyNormals, surfaceMaterial } from './builder';
 import { addHull } from './ferry';
 import { glowMaterial, Lanterns } from './lanterns';
 import {
@@ -11,6 +11,7 @@ import {
   clamp, groundAt, heightAt, mix, noise, onJetty, shoreRadius, smooth, swell, townAt, turnTo,
 } from './map';
 import { Person } from './people';
+import { Shade, SHADE_REACH } from './shade';
 import { groundSurface, makeRng, plasterSurface } from './textures';
 
 /** Groups of lanterns. 0 to 3 are the jetties, in the order of JETTIES. */
@@ -24,6 +25,10 @@ export interface Harbour {
   lastAt: THREE.Vector3;
   lampAt: THREE.Vector3;
   buoyAt: THREE.Vector3[];
+  /** Where smoke rises from. */
+  chimneys: THREE.Vector3[];
+  /** What stands where, seen from above, for the ground and the water to darken under it. */
+  shade: THREE.Texture;
   /** Turn the lighthouse on or off, or let its lamp blink. */
   beacon: { lit: boolean; blinking: boolean };
   reset(): void;
@@ -43,6 +48,8 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
   const lanterns = new Lanterns();
   const panes: Pane[] = [];
   const v = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
+  const shade = new Shade(kit);
+  const chimneys: THREE.Vector3[] = [];
 
   // ---- the land ------------------------------------------------------------
   const rings = [-18, -11, -7, -4, -2.4, -1.2, -0.3, 0.12, 0.5, 1.1, 2, 3.4, 5, 7.5, 10, 12.6, 15.5, 19, 23, 28, 34, 41, 49, 58, 69, 83, 100, 122, 150, 190, 250];
@@ -89,7 +96,17 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
   land.setIndex(index);
   land.computeVertexNormals();
   const soil = groundSurface(kit);
-  const ground = new THREE.Mesh(land, surfaceMaterial({ map: soil.map, bumpMap: soil.bump, bumpScale: 2.5, roughness: 0.97, vertexColors: true, side: THREE.DoubleSide }));
+  const earth = surfaceMaterial({ map: soil.map, bumpMap: soil.bump, bumpScale: 1.5, roughness: 0.97, vertexColors: true, side: THREE.DoubleSide });
+  earth.onBeforeCompile = (shader) => {
+    shader.uniforms.uShade = { value: shade.texture };
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vStood;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvStood = position.xz;');
+    shader.fragmentShader = steadyNormals(shader.fragmentShader)
+      .replace('#include <common>', '#include <common>\nuniform sampler2D uShade;\nvarying vec2 vStood;')
+      // The same ground seen large as well as small, so its pattern does not repeat across a hill.
+      .replace('#include <map_fragment>', `#include <map_fragment>\ndiffuseColor.rgb *= 0.72 + 0.56 * texture2D(map, vMapUv * 0.137 + 0.31).g;\ndiffuseColor.rgb *= texture2D(uShade, vStood / ${(SHADE_REACH * 2).toFixed(1)} + 0.5).r;`);
+  };
+  earth.customProgramCacheKey = () => 'earth';
+  const ground = new THREE.Mesh(land, earth);
   ground.receiveShadow = true;
   scene.add(ground);
 
@@ -134,7 +151,9 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
     b.add('plaster', roofGeometry(w - 0.02, d * 0.36, d - 0.02), wall, place(0, h + 0.3, 0));
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box('wood', 0.2, h, 0.2, sx * (w / 2 - 0.04), h / 2 + 0.3, sz * (d / 2 - 0.04), TIMBER);
     for (let f = 0; f <= floors; f += 1) b.box('wood', w + 0.12, 0.17, 0.12, 0, f * 2.65 + 0.3, d / 2 + 0.03, TIMBER);
+    shade.slab(x, z, w + 0.5, d + 0.7, turn, 0.62, 1.7);
     if (rand() < 0.7) {
+      if (rand() < 0.36) chimneys.push(v(w * 0.28, h + d * 0.36 + 1, -d * 0.12).applyMatrix4(b.frame));
       b.box('stone', 0.6, 1.7, 0.6, w * 0.28, h + d * 0.36, -d * 0.12, 0x9a7a68);
       b.box('stone', 0.75, 0.14, 0.75, w * 0.28, h + d * 0.36 + 0.86, -d * 0.12, 0x7b6256);
     }
@@ -191,6 +210,9 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
   // ---- jetties -------------------------------------------------------------
   const buildJetty = (j: Jetty, which: number): void => {
     b.frame.copy(place(j.x, 0, j.z, j.turn));
+    shade.slab(j.x, j.z, PLATFORM.halfWidth * 2, PLATFORM.halfDepth * 2, j.turn, 0.5, 0.9);
+    const mid = onJetty(j, 0, -PLATFORM.halfDepth - j.walk / 2);
+    shade.slab(mid.x, mid.z, 2.3, j.walk, j.turn, 0.45, 0.8);
     const { halfWidth, halfDepth } = PLATFORM;
     for (let i = 0; i < 12; i += 1) b.box('wood', halfWidth * 2, 0.12, 0.27, 0, DECK - 0.06, -halfDepth + 0.15 + i * 0.283, i % 3 ? 0xb58a5c : 0xa67b4f);
     const planks = Math.round(j.walk / 0.46);
@@ -246,6 +268,7 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
     const angle = market.angle + side * (0.075 + (i % 3) * 0.058);
     const p = spot(angle, 4.2);
     b.frame.copy(place(p.x, QUAY, p.z, Math.atan2(-Math.cos(angle), -Math.sin(angle))));
+    shade.slab(p.x, p.z, 3.4, 2, Math.atan2(-Math.cos(angle), -Math.sin(angle)), 0.55);
     const stripe = [0xc85a3c, 0x3f7f7a, 0xd79a3e][i % 3];
     for (const sx of [-1, 1]) { b.post('wood', 0.05, 0.06, 2.5, sx * 1.55, 1.25, 0.75, POST, 6); b.post('wood', 0.05, 0.06, 2.9, sx * 1.55, 1.45, -0.75, POST, 6); }
     for (let k = 0; k < 8; k += 1) b.box('cloth', 0.44, 0.04, 2.1, (k - 3.5) * 0.44, 2.72, 0, k % 2 ? 0xf3e8d2 : stripe, 0, 0.2);
@@ -261,6 +284,7 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
   }
   for (let i = 0; i < 9; i += 1) {
     const p = spot(market.angle + (i % 2 ? 1 : -1) * (0.045 + rand() * 0.02), 2.2 + i * 0.8);
+    shade.disc(p.x, p.z, 0.95, 0.6);
     if (i % 3 === 0) { b.post('wood', 0.3, 0.3, 0.85, p.x, QUAY + 0.42, p.z, 0x8b5c37, 12); b.post('stone', 0.315, 0.315, 0.06, p.x, QUAY + 0.6, p.z, 0x4a4a4a, 12); }
     else b.box('wood', 0.8, 0.55, 0.6, p.x, QUAY + 0.28, p.z, 0xc09258, rand() * 3);
   }
@@ -270,6 +294,9 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
   const teaAt = spot(tea.angle + 0.15, 9);
   const teaTurn = Math.atan2(-Math.cos(tea.angle + 0.15), -Math.sin(tea.angle + 0.15));
   b.frame.copy(place(teaAt.x, teaAt.y + 0.4, teaAt.z, teaTurn));
+  shade.slab(teaAt.x, teaAt.z, 13.6, 9.8, teaTurn, 0.65, 2);
+  chimneys.push(v(-1.2, 8.2, 0).applyMatrix4(b.frame), v(3.4, 5.6, -1).applyMatrix4(b.frame));
+  b.box('stone', 0.7, 1.6, 0.7, 3.4, 4.9, -1, 0x8f887c);
   b.box('stone', 13.4, 5, 9.4, 0, -2.45, 0, 0x8f887c);
   b.box('wood', 13, 0.2, 9, 0, 0.1, 0, 0xa67b4f);
   b.box('plaster', 10, 3, 6, 0, 1.6, -0.9, 0xf4ead9);
@@ -296,6 +323,7 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
   const yardAt = spot(yard.angle - 0.15, 9);
   const yardTurn = Math.atan2(-Math.cos(yard.angle - 0.15), -Math.sin(yard.angle - 0.15));
   b.frame.copy(place(yardAt.x, yardAt.y, yardAt.z, yardTurn));
+  shade.slab(yardAt.x, yardAt.z, 10.4, 9.6, yardTurn, 0.6, 2);
   b.box('stone', 10, 4, 9, 0, -1.8, 0, 0x8f887c);
   for (const sx of [-1, 1]) for (const z of [-3.8, 0, 3.8]) b.box('wood', 0.28, 4.4, 0.28, sx * 4.4, 2.2, z, TIMBER);
   b.box('wood', 9, 4.2, 0.14, 0, 2.2, -3.9, 0x9d7449);
@@ -312,6 +340,7 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
   const lightY = heightAt(LIGHTHOUSE.x, LIGHTHOUSE.z) - 0.4;
   const toBay = Math.atan2(-LIGHTHOUSE.x, -LIGHTHOUSE.z);
   b.frame.copy(place(LIGHTHOUSE.x, lightY, LIGHTHOUSE.z, toBay));
+  shade.disc(LIGHTHOUSE.x, LIGHTHOUSE.z, 6.6, 0.75);
   b.post('stone', 3.3, 3.8, 2.4, 0, 0.6, 0, 0x9a9489, 14);
   b.add('plaster', new THREE.CylinderGeometry(1.5, 2.35, 10.5, 24), 0xf6efe2, place(0, 6.9, 0));
   b.add('plaster', new THREE.CylinderGeometry(1.79, 2.0, 2.4, 24), 0xb4523d, place(0, 8.0, 0));
@@ -335,7 +364,8 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
     const p = spot(angle, near ? -2.5 + rand() * 25 : -2 + rand() * 5);
     if (Math.hypot(p.x - LIGHTHOUSE.x, p.z - LIGHTHOUSE.z) < 9) continue;
     const s = near ? 0.6 + rand() * 2.1 : 0.3 + rand() * 0.8;
-    b.add('stone', lumpGeometry(s > 1.2 ? 2 : 1, 0.13, rand() * 90, true), [0x8b857a, 0x9d968a, 0x7a776f][i % 3], place(p.x, p.y + s * 0.15, p.z, rand() * 6, s * (1 + rand() * 0.5), s * 0.75, s, rand() * 0.4));
+    shade.disc(p.x, p.z, s * 1.75, 0.55);
+    b.add('rock', lumpGeometry(s > 1.2 ? 2 : 1, 0.13, rand() * 90, true), [0x8b857a, 0x9d968a, 0x7a776f][i % 3], place(p.x, p.y + s * 0.15, p.z, rand() * 6, s * (1 + rand() * 0.5), s * 0.75, s, rand() * 0.4));
   }
   const crowns = [0x6d8b45, 0x86994a, 0x57773f, 0xc08a3e, 0x4c6b45, 0xb7683c];
   let planted = 0;
@@ -348,6 +378,7 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
     if (noise(p.x / 17 + 3, p.z / 17) < 0.42) continue;
     planted += 1;
     const s = 0.8 + rand() * 0.7;
+    shade.disc(p.x, p.z, (planted % 4 === 0 ? 1.9 : 3.3) * s, 0.55);
     if (planted % 4 === 0) {
       // A tall dark cypress.
       b.post('wood', 0.12, 0.17, 1.4, p.x, p.y + 0.5, p.z, 0x5a4030, 6);
@@ -365,6 +396,7 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
 
   // The barge the fireworks go up from, out past the mouth.
   addHull(b, 11, 2.6, 0x4d3a30, 0x6b4f38, place(BARGE.x, 0, BARGE.z, 0.2));
+  shade.slab(BARGE.x, BARGE.z, 4.4, 9.6, 0.2, 0.6);
   b.build(materials, scene);
 
   // ---- windows -------------------------------------------------------------
@@ -391,6 +423,7 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
     const group = new THREE.Group();
     m.build(materials, group);
     group.position.set(at.x, 0, at.z);
+    shade.disc(at.x, at.z, 1.1, 0.6);
     scene.add(group);
     riders.push({ group, x: at.x, z: at.z, turn: 0 });
     buoyAt.push(v(at.x + 0.4, 1.7, at.z));
@@ -413,6 +446,7 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
     m.build(materials, group);
     group.position.set(p.x, 0, p.z);
     group.rotation.y = turn;
+    shade.slab(p.x, p.z, i % 3 === 2 ? 1.8 : 1.3, i % 3 === 2 ? 5.6 : 3.8, turn, 0.6, 0.8);
     scene.add(group);
     riders.push({ group, x: p.x, z: p.z, turn });
   });
@@ -471,7 +505,7 @@ export function buildHarbour(kit: Kit, scene: THREE.Scene, materials: Materials)
   const crate = onJetty(market, 2.5, -0.5);
 
   return {
-    materials, lanterns, lastAt, lampAt, buoyAt, beacon,
+    materials, lanterns, lastAt, lampAt, buoyAt, beacon, chimneys, shade: shade.texture,
     crateAt: v(crate.x, DECK + 0.02, crate.z),
     reset() {
       lanterns.dark();

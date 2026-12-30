@@ -14,7 +14,7 @@ attention uses the lantern colour; nothing else does.
 Two layers have different owners:
 
 - **The game** (`src/game`): the 3D world, the pins and prompt drawn over it, the wording, and three
-  theme colours (`src/game/index.ts:869`).
+  theme colours (`src/game/index.ts:914`).
 - **The kit** (`src/platform`, not changed): title, pause, settings, controls and end screens, the
   objective line, meters, counters, notices and touch buttons.
 
@@ -35,7 +35,7 @@ Two layers have different owners:
 | watch | `#b9c8ff` | Fireworks pin and aim, the one cool mark |
 | pod | `#c4e39a` | Lily pod pin |
 | lily | `#ffb9c0` | The lily light aim |
-| aims back | `rgba(16, 20, 38, 0.7)` | Behind the small aims (`src/game/overlay.ts:17`) |
+| plate | `rgba(16, 20, 38, 0.7)` | Behind the small aims, and behind the kit's objective, meter and counters (`src/game/overlay.ts:17`) |
 
 Contrast on the label back, computed over a pure white and a pure black view:
 
@@ -50,7 +50,7 @@ Contrast on the label back, computed over a pure white and a pure black view:
 | pod | 6.9 | 13.3 | 3 (icon) |
 | chip ink on accent | 10.0 | 10.0 | 4.5 |
 
-On the aims back: ink 5.7 and 16.1, accent 3.8 and 10.8, and the weakest mark (lantern, not used there)
+On the plate: ink 5.7 and 16.1, accent 3.8 and 10.8, and the weakest mark (lantern, not used there)
 3.0 and 8.5. These are computed from the values, not measured on a rendered frame.
 
 Pins differ by drawing as well as by colour: figure, arrow, orange, bell, lantern, burst, bud,
@@ -73,6 +73,20 @@ the hour of light and holds every event of the day.
 | 300 to 342 | 8:00 to 8:25 pm | Fireworks | `#0b1538` | `#2d3d6c` |
 | 345 | 8:30 pm | Sky lanterns, one for everyone carried and four from the town | | |
 | 366 to 430 | 8:45 to 9:30 pm | The last lantern can be lit; a neighbour lights it at 430 | `#080f2b` | `#23315c` |
+
+### Surfaces
+
+Every solid thing uses a lit material with its own roughness, a colour map and a bump map, all painted in
+code (`src/game/textures.ts`).
+
+| Surface | Roughness | Notes |
+| --- | --- | --- |
+| wood | 0.78 | Grain runs along the longest side of each piece, and no two pieces are cut from the same place |
+| plaster, stone, tile | 0.92, 0.95, 0.82 | Stone has cut joints and is for walls only |
+| rock | 0.93 | Strata and cracks, for anything not cut by hand |
+| leaf, cloth | 0.9, 0.96 | Both lean with one shared wind above head height |
+| brass | 0.32, metal 0.85 | Reflects the sky, and after dark a ring of lantern light |
+| paper | 0.8 | Lanterns and petals; lit from inside |
 
 Lily petals run from `#fff3dc` to `#f39aa6`. They are the only pink light in the bay.
 
@@ -100,7 +114,7 @@ one name everywhere: Ferry Steps, Market Quay, Teahouse, Boatyard. No line tells
 The boat sits in the lower middle, so the view ahead stays clear. HUD pieces stay at the edges. The
 game asks the kit which area is free and keeps pins and prompts inside it. A pin that would cover
 another moves by 34px or is left out; its label is dropped before it overlaps anything
-(`src/game/overlay.ts:90`). A target out of view is held at the edge with an arrow.
+(`src/game/overlay.ts:92`). A target out of view is held at the edge with an arrow.
 
 | Layout | When | What changes |
 | --- | --- | --- |
@@ -108,14 +122,37 @@ another moves by 34px or is left out; its label is dropped before it overlaps an
 | Upright phone | Portrait, 600px or narrower | Aims as a strip of marks and counts; the one that just moved on is spelled out for 4 seconds. Counters under the meter, touch buttons bottom right, field of view 62, camera further back |
 | Short | Landscape, 500px or shorter | Aims as the strip. Smaller counters, panel in two columns where needed |
 
-The title and end screens leave the boat visible beside the panel on wide views.
+The title and end screens leave the boat visible: beside the panel on wide views, below it on an upright
+phone. While the ferry drifts in the middle of the bay during the fireworks, pins and prompts stand down.
 
 ## Elevation & Depth
 
 - World: one sun or moon with shadows, local lamps at the jetties, haze with distance, planar
   reflection on the water, and a glow on anything brighter than white.
-- Interface: flat label backs over the view, no shadows of their own. The kit's panel is the only
-  raised surface.
+- Ground: one painted picture of the harbour from above darkens the land and the water under everything
+  that stands (`src/game/shade.ts`), so far houses and buoys sit down where the shadow map does not
+  reach. The water also takes the hull's own shadow and the glow of its lantern.
+- Air: chimney smoke, a bank of mist at dusk (`src/game/mist.ts`), rain, fireflies, and a slight
+  darkening at the corners of the picture.
+- Interface: flat plates over the view, no shadows of their own. The kit's panel is the only raised
+  surface.
+
+## Sound
+
+All of it is made in `src/game/audio.ts` and passes one limiter into the kit's output.
+
+- Bed: water, evening air, rain when it falls, crickets and an owl after dark.
+- Music: a waltz of sixteen bars in F. It starts as held chords and half a tune. Bass, broken chords, a
+  second voice and a music box join as lanterns are lit and night comes on.
+- Place: jetty lanterns chime when the ferry is near, steps knock on the planks, and every event is heard
+  from the side it happens on.
+- Events: twenty sounds, one for each thing that can happen, plus the bursts of the fireworks.
+
+## Motion
+
+Swell under everything afloat; wind in trees, reeds, awnings and lanterns; people walk, wave, sit and put
+up umbrellas; gulls, ducks and passing sails. Reduced motion steadies the ferry, slows the wind and
+smoke, thins the rain and removes the light of the fireworks on the land.
 
 ## Shapes
 
@@ -136,7 +173,7 @@ The title and end screens leave the boat visible beside the panel on wide views.
 | Objective | Kit | The next useful thing, never a deadline |
 | Evening meter | Kit | How far the day has gone. It only rises |
 | Counters | Kit | Time of day, lanterns lit of 15, pods and candles aboard |
-| Notice | Kit | Three can wait. News of the day goes ahead of talk, and an answer to something just done goes first (`src/game/index.ts:141`, `:193`) |
+| Notice | Kit | Three can wait. News of the day goes ahead of talk, and an answer to something just done goes first (`src/game/index.ts:152`, `:204`) |
 | Touch buttons | Kit | Net, Plant, Bell and Moor, at least 76 by 56px (72 by 46px in the short layout) |
 | Lily light | `src/game/lilies.ts` | Bud, then leaves, then open flower over 22 seconds, half that in rain. Moves aside for the ferry |
 | Water ring | `src/game/water.ts` | `ripple(x, z, strength)`: 0.3 for a splash, 1 for the bell, which also carries light |
@@ -147,8 +184,8 @@ right stick, or a drag on the right of the screen. Net is F, the left mouse butt
 Plant is G, the right mouse button or the left trigger. Bell is Space or A. Moor is E or X; away from a
 jetty it holds the ferry still. An action that cannot do its job still moves, sounds, and says why.
 
-The three quality levels change the picture only. Low has no reflection or glow, fewer trees and
-fewer sparks. Medium has reflection and glow. High adds edge smoothing, a sharper reflection and
+The three quality levels change the picture only. Low has no reflection, glow or sun shadows, fewer
+trees, reeds and sparks, and keeps the painted dark patches. Medium has reflection and glow. High adds edge smoothing, a sharper reflection and
 sharper shadows.
 
 ## Do's and Don'ts
@@ -164,68 +201,81 @@ sharper shadows.
 
 ## Validation record
 
-Stage 2, on the final source. Everything ran in headless Chromium with software rendering against the
-production build in `dist`, served from a subpath. The harness steps the game clock itself, so times
-are game time. The player in the day tests is a script that steers only by what the screen says: the
-objective, the pins and the prompts.
+Stage 3. Everything ran in headless Chromium with software WebGL against a production build, served from
+a subpath. The harness steps the game's clock itself, so times are game time. For most screenshots it also
+baked the sky's reflections with fewer samples and started the clock near the hour wanted. The player in the day tests
+is a script that steers only by what the screen says: the objective, the pins and the prompts.
 
 ### Scope
 
 The one page and its screens: title, play, pause, settings, end. The brief gives `src/game` as the only
-folder to change, so findings in the kit are listed and left alone. The brief asks for a morning and the
-creator's description for late afternoon to night; the day follows the description, and its first
-minute does the teaching.
+folder to change, so findings in the kit are listed and left alone.
 
 ### Commands and play checks
 
 | Check | Result |
 | --- | --- |
 | `npx tsc --noEmit` | Pass |
-| `npm run build` | Pass. Source check clean, 22 files. Script 877 kB (248 kB gzip), styles 67 kB |
-| Keyboard 14, touch 11, controller 11 | 36 of 36 pass: row, each of the four actions with and without something to act on, pod plus candle makes a lily light, it opens, bell calls someone, a held oar casts off, pause and resume |
-| Played day, three runs | Ended won at 372 s, 383 s and 380 s. Aims met 5 of 5 each time; 14, 7 and 7 carried; 15, 10 and 11 lily lights |
-| Played day, reduced motion | Ended won, no errors |
-| Idle player, two days in a row | Ended won at 436 s both times, 0 of 5 aims, 15 of 15 lanterns lit, second day from zero |
-| Progress and health, those three played and two idle days | Progress never fell; health always 1 |
-| Feeding, seen in the run logs | Candle left on landing; two after the tea; "saw your lily lights" names a jetty that has one; 13 pods adrift after rain against 7 before |
-| Drawing load | About 595,000 to 621,000 triangles and 155 to 247 draw calls a frame, highest in the rain. Stage 1 was up to 175 calls |
-| Software frame time, High, 640 by 360 | About 0.2 s, no WebGL errors. This says nothing about a real graphics card |
+| `npm run build` | Pass. Source check clean, 25 files. Script 891 kB (254 kB gzip), styles 67 kB |
+| Actions on keyboard, touch and controller | 36 of 36, on the final build: start, bell, moor when tied, row out, steer, look, net, plant, hold still, pause, resume at another quality, restart |
+| Played day, keyboard, 1280 by 720 | Ended won at 388 s. 5 of 5 aims, 18 carried, 18 lily lights |
+| Played day, touch, 390 by 844 | Ended won at 392 s. 5 of 5 aims, 19 carried, 17 lily lights |
+| Played day, controller, 844 by 390 | Ended won at 375 s. 5 of 5 aims, 17 carried, 16 lily lights |
+| Idle player, reduced motion | Ended won at 436 s, 15 of 15 lanterns lit |
+| Progress and health in those four days | Progress never fell; health always 1 |
+| Requests | Three, all for the export's own files |
+| Drawing load at High | 686,000 to 720,000 triangles and 150 to 259 draw calls a frame, over all passes |
+| Script time, full-day runs | 5 to 8 ms a frame with drawing switched off, on this four-core machine |
+| Sound, rendered offline and measured | Bed and music sit at -29 to -24 dB RMS, the bell's loudest second at -18 dB. Bell, answer, burst and last lantern together peak at -4 dB, so nothing clips |
 
-The only console message is three.js saying that the shadow type the kit asks for has been removed and
-that it uses another.
+The four whole days and the design probe ran one change before the final source. That change set the opacity of the plate
+colour and nothing else; the build, the typecheck and the 36 action checks ran after it.
+
+The only message in the console is three.js saying that the shadow type the kit asks for has been removed
+and that it uses another.
+
+### Design probe
+
+`taste.mjs` ran on the export at 320, 390 and 1440 wide, with WebGL drawing switched off so that this
+machine could keep up: 15 of 16 pass. The one failure is the border and shadow on the kit's title panel,
+which is outside `src/game`.
 
 ### Better Interface review
 
-Screenshots viewed: title, play and end at 390 by 844, 844 by 390 and 320 by 568; title at 1280 by 720;
-play at 800 by 560, 800 by 450 and 640 by 360, across the day.
+Screenshots viewed: title and end at 390 by 844; title at 1280 by 720 and 844 by 390; play at 1280 by 720,
+960 by 540, 390 by 844 and 844 by 390, by day, in the rain, at dusk, at night and during the fireworks.
 
 | Domain | Status | Looked at |
 | --- | --- | --- |
 | Accessibility | Checked in part | Keyboard, touch and controller paths, target sizes, marks that differ by drawing, reduced motion |
 | Layout | Checked | Overlap, clipping and wrapping at the sizes above |
-| Writing | Checked | Every objective, prompt, notice, aim and result line |
+| Writing | Checked | Title, tagline, briefing, objectives, prompts, notices, result lines |
 | Typography | Checked | Sizes, weights, figures, wrapping |
-| Colors | Checked in part | Contrast computed for every label pair. Text the kit puts straight on the view was judged by eye |
-| UI | Checked | States of pins, aims, prompts and actions; ring, spark and spring feedback |
+| Colors | Checked in part | Contrast computed for every label pair, not measured on a frame |
+| UI | Checked | States of pins, aims, prompts and actions; feedback of each action |
 
 | Severity | Finding | Change |
 | --- | --- | --- |
-| High | Holding the oar forward while mooring left the ferry tied up | The rope lets go after a second (`src/game/index.ts:607`) |
-| Medium | A lily light could not be planted from a jetty, though the objective asked for one | Smaller clear area, and spots further out (`src/game/lilies.ts`) |
-| Medium | Answers to an action waited behind passengers' talk | They go first (`src/game/index.ts:193`) |
-| Medium | The bell found no jetty in reach from the Ferry Steps | Wider reach, and it tries the next jetty (`src/game/index.ts`) |
-| Medium | A jump of the mouse on capture tipped the view down into a moored hull | Jumps are ignored and the camera stays higher (`src/game/index.ts:656`, `:273`) |
-| Low | Result lines wrapped on phones | Shorter labels and values |
-| Open, kit | Phone counter labels are 9px. In the short layout Play again is part way below the fold and needs a scroll | Outside `src/game` |
+| High | The kit's clock and counters were lost over bright lanterns and pale sky | A plate behind them, at least 5.7 to 1 for its text (`src/game/overlay.ts:107`) |
+| High | The first view hid the ferry behind the arch, worst on an upright phone | The day opens from astern: ferry, passenger and town in view (`src/game/index.ts:753`) |
+| High | Loading baked seven copies of the sky for reflections | Three, without a needless blur. Loading in software fell from 49 s to 24 s with three; dropping the blur then took each one from 6.6 s to 4.6 s (`src/game/sky.ts:205`) |
+| Medium | Ringing the bell over and over washed the water white | The water takes only so much of it (`src/game/water.ts:83`) |
+| Medium | On an upright phone the menu covered the ferry, and bursts fell outside the view | The view is raised behind menus, and shells go up closer together |
+| Medium | Pins and prompts crowded the fireworks | They stand down while the ferry drifts in the middle (`src/game/index.ts:582`) |
+| Medium | Posts looked like bamboo, and rocks like brickwork | Grain along the timber, and a surface of their own for rocks |
+| Open, kit | Phone counter labels are 9px. The end screen needs a scroll at 960 by 540 | Outside `src/game` |
 | Open, platform | The root `index.html` has only the title "Game" | Head tags, favicon and share image are in the export only. The kit sets the title in play |
 
 ### Not checked
 
-- The design probe (`taste.mjs`) did not run in this stage: it could not find Playwright, and naming one
-  for it needed an approval this session did not have. Its stage 1 result was 14 of 16, with both
-  failures outside `src/game`.
-- Frame rate on a real graphics card or phone, and touch on a real device.
-- The sound by ear. It is generated and starts without errors.
+- Frame rate on a real graphics card or phone. The target of 30 a second at 1280 by 720 has not been
+  measured; the figures above are the load, not the rate. The kit lowers the resolution if it falls behind.
+- The sound by ear. Levels were measured, not listened to.
+- Touch and controller on real devices: both were simulated.
+- In whole days run without letting the browser show any frame, the overlay canvas sometimes read back as
+  not empty at the end. The same browser also did so straight after a full clear, and a 632 frame run to
+  the end screen was clean, so this is put down to the test browser. The game resets that canvas as the
+  day ends. It is worth a glance on a real screen.
 - A screen reader. The kit's screens are ordinary HTML; the view, pins and aims are drawn and have no
   text alternative beyond the objective line and notices.
 - Browser zoom, browsers other than Chromium, and forced colours.

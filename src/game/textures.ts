@@ -169,6 +169,19 @@ export function stoneSurface(kit: Kit): Surface {
   });
 }
 
+/** Weathered rock: strata and cracks, with no joints cut by hand. */
+export function rockSurface(kit: Kit): Surface {
+  const body = fbmField(SIZE, 4, 6, 141);
+  const fold = fbmField(SIZE, 3, 4, 142);
+  const fine = fbmField(SIZE, 44, 2, 143);
+  return painted(kit, SIZE, 0.08, (_x, y, i, out) => {
+    const crack = Math.min(1, Math.abs(body[i] - 0.5) * 15);
+    const layer = 0.5 + 0.5 * Math.sin((y / SIZE) * 6.2832 * 5 + fold[i] * 13);
+    out[0] = (0.5 + fold[i] * 0.32 + layer * 0.12 + (fine[i] - 0.5) * 0.26) * (0.62 + 0.38 * crack);
+    out[1] = (0.3 + layer * 0.22 + body[i] * 0.35 + fine[i] * 0.2) * (0.45 + 0.55 * crack);
+  });
+}
+
 /** Grass, sand and earth: one map, tinted by the colour of the land. */
 export function groundSurface(kit: Kit): Surface {
   const size = 512;

@@ -16,7 +16,7 @@ import * as THREE from 'three';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
 import { type AimId, Aims } from './aims';
 import { createSound } from './audio';
-import { Builder, makeMaterials, place } from './builder';
+import { Builder, makeMaterials, place, wind } from './builder';
 import { clockText, DAY, hourOf, weatherAt, type Weather } from './day';
 import { Fireworks, Gulls, Sparks } from './effects';
 import { BASKET_PLACE, CRATE_PLACE, Ferry, KETTLE_PLACE, TOP_SPEED } from './ferry';
@@ -26,10 +26,12 @@ import {
   BARGE, BOATYARD, BUOYS, DECK, JETTIES, LIGHTHOUSE, MARKET, MIDDLE, STEPS, TEAHOUSE,
   clamp, heightAt, mix, onJetty, shoreRadius, smooth, turnTo,
 } from './map';
+import { buildMist } from './mist';
 import { clearOverlay, drawOverlay, type Pin, type PinKind } from './overlay';
 import { Passengers, type Rider } from './passengers';
 import { createPicture } from './picture';
 import { buildRain } from './rain';
+import { buildReeds } from './reeds';
 import { buildSky } from './sky';
 import { SkyLanterns } from './skylanterns';
 import { buildWater } from './water';
@@ -48,7 +50,9 @@ function setup(kit: Kit): Game {
   const sky = buildSky(kit, scene);
   const materials = makeMaterials(kit);
   const harbour = buildHarbour(kit, scene, materials);
-  const water = buildWater(kit, scene, sky);
+  const water = buildWater(kit, scene, sky, harbour.shade);
+  buildReeds(kit, scene);
+  const mist = buildMist(kit, scene, sky.noise, harbour.chimneys);
   const ferry = new Ferry(materials);
   scene.add(ferry.group);
   const lamp = new THREE.PointLight(0xffb878, 0, 18, 1.4);
@@ -61,7 +65,14 @@ function setup(kit: Kit): Game {
   const rain = buildRain(kit, scene);
   const skyLanterns = new SkyLanterns(kit, scene);
   const sound = createSound(kit);
-  const fireworks = new Fireworks(sparks, kit.quality === 'low' ? 80 : 210, (size) => sound.burst(size), () => sound.play('rise'));
+  /** Which side of the view a place is on, for the ear: -1 left, 1 right. */
+  const panOf = (x: number, z: number): number => {
+    const dx = x - camera.position.x;
+    const dz = z - camera.position.z;
+    const e = camera.matrixWorld.elements;
+    return clamp(((dx * e[0] + dz * e[2]) / Math.max(4, Math.hypot(dx, dz))) * 0.85, -0.85, 0.85);
+  };
+  const fireworks = new Fireworks(sparks, kit.quality === 'low' ? 80 : 210, (size, x, z) => sound.burst(size, panOf(x, z)), (x, z) => sound.play('rise', panOf(x, z)));
   const draw = createPicture(kit, scene, camera, water);
 
   // The crate of oranges.
@@ -161,7 +172,7 @@ function setup(kit: Kit): Game {
     harbour.lanterns.light(group, clock);
     lit += 1;
     sparks.kindle(x, y, z, 20);
-    if (you) { litByYou += 1; score += 20; sound.play('kindle'); }
+    if (you) { litByYou += 1; score += 20; sound.play('kindle', panOf(x, z)); }
     return true;
   };
   const lightJetty = (j: number, you: boolean): boolean => {
@@ -208,7 +219,7 @@ function setup(kit: Kit): Game {
     sparks.kindle(onBasket.x, onBasket.y, onBasket.z, 10);
     if (netted === 1) tell(candles > 0 ? 'A lily pod. Set it down with a candle and it makes a lily light.' : 'A lily pod, dripping. With a candle it will make a lily light.', 4.6);
   }, (p: Plant) => {
-    sound.play('open');
+    sound.play('open', panOf(p.x, p.z));
     sparks.kindle(p.x, 0.6, p.z, 22);
     water.ripple(p.x, p.z, 0.5);
     if (toldOpen) return;
@@ -251,6 +262,8 @@ function setup(kit: Kit): Game {
   let sinceLook = 9;
   let wide = 11.5;
   let menuRoom = 4.5;
+  let menuLift = 1.6;
+  let upright = false;
 
   /** lift raises what the camera looks at, to see the sky; aside turns it to leave room for a menu on the left. */
   const placeCamera = (dt: number, snap: boolean, far: number, lift: number, aside = 0): void => {
@@ -293,7 +306,9 @@ function setup(kit: Kit): Game {
     lamp.position.copy(ferry.lampAt);
     bellGlow = Math.max(0, bellGlow - dt * 0.9);
     lamp.intensity = dusk * mix(4.5, 9, night) * (0.96 + 0.04 * Math.sin(clock * 7)) + bellGlow * (kit.reducedMotion ? 2 : 9);
-    water.update(clock, ferry.x, ferry.z, ferry.heading, clamp(Math.abs(ferry.speed) / TOP_SPEED, 0, 1));
+    wind.uWind.value = clock * (kit.reducedMotion ? 0.5 : 1);
+    mist.update(clock, Math.max(weather.mist, 0.35 * smooth(100, 135, hour) * (1 - smooth(190, 230, hour))), sky.light, ferry.x, ferry.z);
+    water.update(clock, ferry.x, ferry.z, ferry.heading, clamp(Math.abs(ferry.speed) / TOP_SPEED, 0, 1), dusk * mix(0.55, 1, night) + bellGlow * 0.7);
     gulls.update(dt, clock, Math.max(night, weather.rain * 0.4));
     ferry.carry(pods, candles, tea);
     ferry.toWorld(onBasket.copy(BASKET_PLACE));
@@ -354,6 +369,27 @@ function setup(kit: Kit): Game {
     sparks.update(dt, buffer.y, camera.fov);
   };
 
+  /** Tells the sound what there is to hear, and from which side. */
+  const hear = (dt: number, effort: number): void => {
+    let chimes = 0;
+    let chimesPan = 0;
+    JETTIES.forEach((j, i) => {
+      const near = clamp(1 - (Math.hypot(j.x - ferry.x, j.z - ferry.z) - 6) / 34, 0, 1);
+      if (near > chimes && harbour.lanterns.isLit(i)) { chimes = near; chimesPan = panOf(j.x, j.z); }
+    });
+    let steps = 0;
+    let stepsPan = 0;
+    for (const r of passengers.walking) {
+      const p = r.person.group.position;
+      const near = clamp(1 - Math.hypot(p.x - ferry.x, p.z - ferry.z) / 30, 0, 1);
+      if (near > steps) { steps = near; stepsPan = panOf(p.x, p.z); }
+    }
+    sound.update(dt, {
+      warmth: lit / LANTERNS, speed: clamp(Math.abs(ferry.speed) / TOP_SPEED, 0, 1), effort, night: sky.light.night, rain: weather.rain,
+      chimes, chimesPan, steps, stepsPan, show: playing && day > DAY.show && day < DAY.showEnds + 2,
+    });
+  };
+
   // ---- what can be done ------------------------------------------------------
   const toKeeper = (): number => Math.hypot(ferry.x - LIGHTHOUSE.x, ferry.z - LIGHTHOUSE.z);
   const inMiddle = (spare = 0): boolean => Math.hypot(ferry.x - MIDDLE.x, ferry.z - MIDDLE.z) < MIDDLE.radius + spare;
@@ -371,7 +407,7 @@ function setup(kit: Kit): Game {
       keeperHeard = true;
       score += 80;
       lightLamp(true);
-      sound.play('answer');
+      sound.play('answer', panOf(LIGHTHOUSE.x, LIGHTHOUSE.z));
       news('The keeper answers your bell. The great lamp shows up every lily pod in the bay.', 5);
       reach('keeper', 1);
       return;
@@ -383,7 +419,7 @@ function setup(kit: Kit): Game {
       if (called) {
         sinceCall = 0;
         calls += 1;
-        sound.play('call');
+        sound.play('call', panOf(JETTIES[called.i].x, JETTIES[called.i].z));
         tell(`Someone has heard your bell and is coming down to ${JETTIES[called.i].called}.`, 4.2);
         return;
       }
@@ -543,8 +579,13 @@ function setup(kit: Kit): Game {
     };
     if (day >= DAY.last) atThe(STEPS, 'lantern', 'Last lantern', 'Light the last lantern at the Ferry Steps');
     else if (day >= DAY.show && day < DAY.showEnds + 3) {
-      if (inMiddle()) goal = 'Drift and watch the fireworks';
-      else add(MIDDLE.x, 2.4, MIDDLE.z, 'watch', 'Middle of the bay', 'Watch the fireworks from the middle of the bay');
+      if (inMiddle()) {
+        // Everything else can wait: only the way for whoever is aboard stays up.
+        for (const r of passengers.aboard) atThe(r.to, 'land', JETTIES[r.to].name, '');
+        for (const p of pins) p.main = false;
+        return 'Drift and watch the fireworks';
+      }
+      add(MIDDLE.x, 2.4, MIDDLE.z, 'watch', 'Middle of the bay', 'Watch the fireworks from the middle of the bay');
     }
     const hears = harbour.beacon.blinking && toKeeper() < LIGHTHOUSE.hears;
     const atLighthouse = (label: string, text: string): void => add(LIGHTHOUSE.x, harbour.lampAt.y + 3, LIGHTHOUSE.z, 'bell', label, text);
@@ -591,6 +632,7 @@ function setup(kit: Kit): Game {
       else if (harbour.beacon.blinking && toKeeper() < LIGHTHOUSE.hears) ask('Tap Bell for the keeper', 'Ring the bell for the keeper', 'Space', 'A');
       else if (moored === STEPS && day >= DAY.last) ask('Tap Moor to light the last lantern', 'Light the last lantern', 'E', 'X');
       else if (pod && pod.away < NET_REACH) ask('Tap Net for the lily pod', 'Net the lily pod', 'F', 'RT');
+      else if (inMiddle() && day > DAY.show && day < DAY.showEnds) prompt = ''; // nothing to do but look up
       else if (moored < 0 && pods > 0 && candles > 0 && (lilies.planted < 2 || Math.abs(ferry.speed) < 2.5)) ask('Tap Plant for a lily light', 'Plant a lily light', 'G', 'LT');
       else if (moored >= 0 && !hasBusiness(moored) && !passengers.crossing) prompt = 'Steer to cast off';
     }
@@ -708,8 +750,9 @@ function setup(kit: Kit): Game {
       moored = STEPS;
       mooredSince = 0;
       ferry.settled = true;
-      camYaw = home.turn - Math.PI / 2 + 0.95;
-      camPitch = 0.2;
+      camYaw = home.turn - Math.PI / 2 - 0.2;
+      camPitch = 0.21;
+      sound.begin();
       gaze = 0;
       sinceLook = 0;
       passengers.reset();
@@ -739,7 +782,9 @@ function setup(kit: Kit): Game {
         teaSoon -= dt;
         if (teaSoon <= 0) {
           tea = true;
-          sound.play('board');
+          sound.play('pour');
+          ferry.toWorld(kettle.copy(KETTLE_PLACE));
+          sparks.kindle(kettle.x, kettle.y, kettle.z, 14);
           news('In return, a pot of tea for the ferry. Warm passengers leave two candles.', 5);
         }
       }
@@ -764,7 +809,7 @@ function setup(kit: Kit): Game {
       if (day > DAY.show && day < DAY.showEnds) {
         nextShell -= dt;
         if (nextShell <= 0) {
-          fireworks.launch();
+          fireworks.launch(upright ? 24 : 66);
           nextShell = day > DAY.showEnds - 7 ? 0.55 : 1.3 + Math.random() * 1.1;
         }
       }
@@ -789,7 +834,7 @@ function setup(kit: Kit): Game {
           const back = town ? 24 + Math.random() * 14 : 1;
           skyLanterns.release(from.x - from.ox * back + (Math.random() - 0.5) * (town ? 26 : 5), town ? 9 : DECK + 1.6, from.z - from.oz * back + (Math.random() - 0.5) * (town ? 26 : 3));
           released += 1;
-          sound.play('release');
+          sound.play('release', panOf(from.x, from.z));
         }
       }
 
@@ -800,10 +845,7 @@ function setup(kit: Kit): Game {
       progress = Math.max(progress, Math.min(0.98, (day / DAY.ends) * 0.98));
       animate(dt);
       steerView(dt, input);
-      sound.update(dt, {
-        warmth: lit / LANTERNS, speed: clamp(Math.abs(ferry.speed) / TOP_SPEED, 0, 1),
-        effort: ferry.berth ? 0 : Math.min(1, Math.hypot(input.move.x, input.move.y)), night: sky.light.night, rain: weather.rain,
-      });
+      hear(dt, ferry.berth ? 0 : Math.min(1, Math.hypot(input.move.x, input.move.y)));
       speak(dt);
       showHud(input);
       if (ending >= 0) {
@@ -824,8 +866,8 @@ function setup(kit: Kit): Game {
         camYaw += turnTo(to, camYaw) * (1 - Math.exp(-dt * 0.4));
       } else camYaw += dt * 0.035 * pace;
       camPitch += (0.17 - camPitch) * Math.min(1, dt * 0.5);
-      placeCamera(dt, false, wide + 5, 1.6, menuRoom);
-      sound.update(dt, { warmth: lit / LANTERNS, speed: 0, effort: 0, night: sky.light.night, rain: weather.rain });
+      placeCamera(dt, false, wide + 5, menuLift, menuRoom);
+      hear(dt, 0);
     },
     snapshot() {
       return {
@@ -844,9 +886,12 @@ function setup(kit: Kit): Game {
     },
     resize(width: number, height: number) {
       // An upright phone sees a narrow slice, so it is given a taller one from further back.
-      camera.fov = height > width ? 62 : 50;
-      wide = height > width ? 13 : 11.5;
-      menuRoom = height > width ? 0 : 4.5;
+      upright = height > width;
+      camera.fov = upright ? 62 : 50;
+      wide = upright ? 13 : 11.5;
+      // Behind a menu the ferry lies to its right, or below it on an upright phone.
+      menuRoom = upright ? 0 : 4.5;
+      menuLift = upright ? 6.6 : 1.6;
       camera.updateProjectionMatrix();
     },
   };
@@ -858,14 +903,14 @@ function setup(kit: Kit): Game {
   for (const g of [STEPS, MARKET, TEAHOUSE, BOATYARD, GROUP.town, GROUP.stalls, GROUP.buoys + 2, GROUP.buoys + 6]) harbour.lanterns.light(g, -30);
   for (const [x, z] of [[-10.5, 0.5], [-13, 8], [-3, 10.5], [-18, 2], [2, -3]]) { const p = lilies.plant(x, z); p.grown = 1; p.opened = true; }
   sky.set(hour, ferry.x, ferry.z, 0, flash.setRGB(0, 0, 0), weather);
-  placeCamera(0, true, wide + 5, 1.6, menuRoom);
+  placeCamera(0, true, wide + 5, menuLift, menuRoom);
   return game;
 }
 
 export const gameDefinition: GameDefinition = {
   title: 'Night Ferry',
   tagline: 'One slow evening on a harbour of paper lanterns',
-  briefing: 'Row a small wooden ferry from late afternoon to night. Carry whoever waves, and plant lily lights with the candles they leave. You cannot be late, and nothing is lost by drifting.',
+  briefing: 'Row a small wooden ferry until the last lantern is lit. Carry whoever waves, plant lily lights with the candles they leave, and stop for the fireworks. Nothing is lost by drifting.',
   theme: { accent: '#ffb35c', ink: '#f6ead2', surface: '#141a33' },
   actions: { primary: 'Net', secondary: 'Plant', jump: 'Bell', use: 'Moor' },
   setup,

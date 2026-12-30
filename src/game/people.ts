@@ -28,6 +28,12 @@ export class Person {
     b.add('plaster', new THREE.SphereGeometry(0.03, 6, 5), skin, place(0, 1.39, 0.155));
     b.add('wood', new THREE.SphereGeometry(0.02, 6, 5), 0x1d1512, place(-0.055, 1.43, 0.14));
     b.add('wood', new THREE.SphereGeometry(0.02, 6, 5), 0x1d1512, place(0.055, 1.43, 0.14));
+    // Hair under the hat, a mouth, buttons down the coat and a belt.
+    const hair = [0x2a1d16, 0x6b4a32, 0xb9b2a6, 0x3a2a20, 0x8a5a34][(seed * 3 + 1) % 5];
+    if (looks.hatKind !== 'scarf') b.add('cloth', new THREE.SphereGeometry(0.165, 12, 8, 0, 6.29, 0, 1.9), hair, place(0, 1.42, -0.03, 0, 1, 1, 1, -0.35));
+    b.box('cloth', 0.06, 0.012, 0.02, 0, 1.335, 0.142, 0x8a3f34);
+    for (const y of [0.98, 0.84, 0.7]) b.add('brass', new THREE.SphereGeometry(0.017, 6, 5), 0xe0b45a, place(0, y, 0.182));
+    b.add('wood', new THREE.TorusGeometry(0.208, 0.02, 5, 14), 0x4a3324, place(0, 0.68, 0, 0, 1, 1, 0.84, Math.PI / 2));
     if (looks.hatKind === 'straw') {
       b.add('wood', new THREE.ConeGeometry(0.36, 0.2, 16), 0xd9b56c, place(0, 1.6, 0));
     } else if (looks.hatKind === 'cap') {

@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 import { clamp, heightAt } from './map';
+import { SHADE_REACH } from './shade';
 import type { Sky } from './sky';
 
 const REACH = 130; // half the width of the map of depths, in metres
@@ -22,7 +23,8 @@ const RINGS = 5;
 
 const FRAGMENT = `
 #define RINGS ${RINGS}
-uniform sampler2D uWaves; uniform sampler2D uDepth; uniform sampler2D uScene;
+#define SHADE_WIDE ${(SHADE_REACH * 2).toFixed(1)}
+uniform sampler2D uWaves; uniform sampler2D uDepth; uniform sampler2D uShade; uniform sampler2D uScene;
 uniform float uTime; uniform float uHasScene; uniform float uGlitter; uniform float uNight; uniform float uHaze;
 uniform vec3 uDeep; uniform vec3 uShallow; uniform vec3 uHorizon; uniform vec3 uZenith; uniform vec3 uHazeColor;
 uniform vec3 uKeyDir; uniform vec3 uKeyColor; uniform vec4 uFerry; uniform vec2 uWake;
@@ -77,6 +79,9 @@ void main() {
     tilt += to / d * sin(at * 3.4) * band * 0.9;
     carried += vec3(1.0, 0.62, 0.26) * band * smoothstep(0.55, 1.0, one.w);
   }
+  // However often the bell is rung, the water only takes so much of it.
+  carried = carried / (1.0 + 1.4 * carried.r);
+  tilt /= max(1.0, length(tilt) / 0.42);
   if (uRain > 0.01) tilt += (drops(p * 0.9, uTime * 1.1) + drops(p * 1.5 + 7.3, uTime * 1.4 + 0.4)) * uRain * 0.8 * smoothstep(55.0, 8.0, away);
 
   float calm = 1.0 / (1.0 + away * 0.012);
@@ -104,18 +109,32 @@ void main() {
   float ripple = a.b * 0.6 + c.b * 0.4;
   vec3 body = mix(uShallow, uDeep, smoothstep(0.02, 0.5, depth));
   body *= 0.72 + 0.4 * ripple + 0.35 * max(0.0, dot(n.xz, uKeyDir.xz)) * uGlitter;
+  // The hull darkens the water it lies on, and by day throws its shadow across it.
+  vec2 lies = vec2(dot(off, vec2(-fwd.y, fwd.x)) / 1.35, dot(off, fwd) / 3.7);
+  float under = smoothstep(1.35, 0.55, length(lies));
+  vec2 thrown = off + uKeyDir.xz * min(1.3 / max(uKeyDir.y, 0.05), 4.5);
+  vec2 fallen = vec2(dot(thrown, vec2(-fwd.y, fwd.x)) / 1.5, dot(thrown, fwd) / 3.8);
+  float dark = max(under * 0.62, smoothstep(1.3, 0.75, length(fallen)) * 0.4 * uGlitter);
+  dark = max(dark, 1.0 - texture2D(uShade, p / SHADE_WIDE + 0.5).r);
+  body *= 1.0 - dark;
+  mirrored *= 1.0 - dark * 0.45;
   vec3 col = mix(body, mirrored, clamp(fresnel * 1.12 + 0.05 * uNight, 0.0, 0.94));
+
+  // The lantern at the mast lights the water round the ferry.
+  col += vec3(1.0, 0.5, 0.17) * uFerry.w * exp(-ringAt * ringAt * 0.024) * (0.05 + 0.14 * ripple) * (1.0 - under * 0.8);
 
   // Glitter towards the sun or the moon.
   vec3 sharp = normalize(vec3(-tilt.x * 1.5, 1.0, -tilt.y * 1.5));
   float spark = pow(max(dot(reflect(-v, sharp), uKeyDir), 0.0), 190.0);
   float sheen = pow(max(dot(reflect(-v, sharp), uKeyDir), 0.0), 22.0);
-  col += uKeyColor * uGlitter * (spark * 1.9 + sheen * 0.075);
+  col += uKeyColor * uGlitter * (spark * 1.6 + sheen * 0.05);
 
   // Foam where the bay laps the shore, and along the wake.
   float lap = sin(depth * 120.0 - uTime * 0.9 + a.b * 5.0) * 0.5 + 0.5;
   float foam = smoothstep(0.085, 0.0, depth) * smoothstep(0.35, 0.9, lap * 0.6 + c.b * 0.6);
-  foam += (wake * 0.6 + trail * 0.45) * smoothstep(0.38, 0.66, c.b * 0.7 + a.b * 0.35);
+  // Broken up small, so the wake is lace and not smoke.
+  float lace = texture2D(uWaves, p * 0.83 + vec2(uTime * 0.013, -uTime * 0.017)).b * 0.55 + texture2D(uWaves, p * 2.1 - uTime * 0.02).b * 0.45;
+  foam += (wake * 0.6 + trail * 0.3) * smoothstep(0.5, 0.68, lace + (c.b - 0.5) * 0.12) * smoothstep(0.0, 1.6, behind + 0.4);
   col = mix(col, mix(uHorizon, vec3(1.0), 0.45) * mix(0.95, 0.24, uNight), clamp(foam, 0.0, 0.75));
 
   col += carried * (0.35 + 0.4 * uNight) * (0.6 + 0.8 * c.b);
@@ -129,7 +148,7 @@ void main() {
 
 export interface Water {
   /** speed is 0 to 1. */
-  update(time: number, x: number, z: number, heading: number, speed: number): void;
+  update(time: number, x: number, z: number, heading: number, speed: number, lamp: number): void;
   /** A ring running out over the water from a place. 1 is the bell, and carries light; a splash is about 0.3. */
   ripple(x: number, z: number, strength: number): void;
   /** Draws the reflection. Called before the frame itself is drawn. */
@@ -154,7 +173,7 @@ function depthMap(): THREE.DataTexture {
   return texture;
 }
 
-export function buildWater(kit: Kit, scene: THREE.Scene, sky: Sky): Water {
+export function buildWater(kit: Kit, scene: THREE.Scene, sky: Sky, shade: THREE.Texture): Water {
   const light = sky.light;
   const target = new THREE.WebGLRenderTarget(16, 16, { type: THREE.HalfFloatType });
   const rings: THREE.Vector4[] = [];
@@ -162,7 +181,7 @@ export function buildWater(kit: Kit, scene: THREE.Scene, sky: Sky): Water {
   let nextRing = 0;
   let clock = 0;
   const uniforms = {
-    uWaves: { value: sky.noise }, uDepth: { value: depthMap() }, uScene: { value: target.texture }, uMirror: { value: new THREE.Matrix4() },
+    uWaves: { value: sky.noise }, uDepth: { value: depthMap() }, uShade: { value: shade }, uScene: { value: target.texture }, uMirror: { value: new THREE.Matrix4() },
     uTime: { value: 0 }, uHasScene: { value: 0 }, uGlitter: { value: 1 }, uNight: { value: 0 }, uHaze: { value: 0.0033 },
     uDeep: { value: light.deep }, uShallow: { value: light.shallow }, uHorizon: { value: light.horizon }, uZenith: { value: light.zenith }, uHazeColor: { value: light.haze },
     uKeyDir: { value: light.keyDir }, uKeyColor: { value: light.keyColor }, uFerry: { value: new THREE.Vector4() }, uWake: { value: new THREE.Vector2(0, 1) },
@@ -184,7 +203,7 @@ export function buildWater(kit: Kit, scene: THREE.Scene, sky: Sky): Water {
   const BIAS = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
 
   return {
-    update(time, x, z, heading, speed) {
+    update(time, x, z, heading, speed, lamp) {
       uniforms.uTime.value = time;
       const dt = clamp(time - clock, 0, 0.1);
       clock = time;
@@ -193,7 +212,7 @@ export function buildWater(kit: Kit, scene: THREE.Scene, sky: Sky): Water {
       uniforms.uHaze.value = light.thick;
       uniforms.uGlitter.value = light.glitter;
       uniforms.uNight.value = light.night;
-      uniforms.uFerry.value.set(x, z, speed, 0);
+      uniforms.uFerry.value.set(x, z, speed, lamp);
       uniforms.uWake.value.set(Math.sin(heading), Math.cos(heading));
     },
     ripple(x, z, strength) {
